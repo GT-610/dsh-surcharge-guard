@@ -66,7 +66,8 @@ window.__ModuleLoader__.load({
       "summaryEffort": "摘要推理等级",
       "summaryEffortDefault": "沿用模型默认",
       "summaryEffortUnknown": "实时目录未列出这个摘要模型的推理等级，只能沿用模型默认。",
-      "summaryProviderNotice": "待压缩的历史和本次摘要请求的提示、工具定义会发送至 {provider}。主对话模型不变。"
+      "summaryProviderNotice": "待压缩的历史和本次摘要请求的提示、工具定义会发送至 {provider}。主对话模型不变。",
+      "summaryScope": "这条规则的压缩都会使用这个模型：插件触发的折叠、手动 /compact 和 DSH 自带的压缩。主对话模型不变。"
     }
 
     const en = {
@@ -129,7 +130,8 @@ window.__ModuleLoader__.load({
       "summaryEffort": "Summary reasoning effort",
       "summaryEffortDefault": "Use the model default",
       "summaryEffortUnknown": "The live catalog lists no reasoning effort for this summary model, so only its default is available.",
-      "summaryProviderNotice": "The selected history and this summary request's prompts and tool definitions are sent to {provider}. The chat model stays the same."
+      "summaryProviderNotice": "The selected history and this summary request's prompts and tool definitions are sent to {provider}. The chat model stays the same.",
+      "summaryScope": "Every compaction for this rule uses this model: folds the guard starts, manual /compact, and DSH's own compaction. The chat model stays the same."
     }
 
     const FAMILIES: Array<{ id: string, surchargeAtTokens: number }> = [
@@ -441,6 +443,7 @@ window.__ModuleLoader__.load({
         ),
         crossProvider ? h('p', { id: `${id}-notice`, style: styles.hint },
           t('summaryProviderNotice').replace('{provider}', () => target.provider)) : null,
+        target === undefined ? null : h('p', { style: styles.hint }, t('summaryScope')),
       )
     }
 

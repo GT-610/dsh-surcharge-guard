@@ -355,6 +355,15 @@ test('writes exactly the chosen route and names a cross-provider destination', a
   assert.equal(foreign.text().includes('are sent to q'), true)
 })
 
+test('says the chosen model also covers manual and native compaction', async t => {
+  const summaryTarget = { provider: 'p', model: 'gpt-6-luna' }
+  const ui = await mount(t, { form: formStore({ ...normal, rules: [{ ...rule, summaryTarget }] }) })
+  assert.ok(ui.text().includes(en.summaryScope))
+  // With no override the row has no summary model to describe.
+  const plain = await mount(t)
+  assert.equal(plain.text().includes(en.summaryScope), false)
+})
+
 test('keeps a saved route that left the catalog visible, flagged, and replaceable', async t => {
   const summaryTarget = { provider: 'gone', model: 'retired' }
   const ui = await mount(t, {
