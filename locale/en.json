@@ -64,5 +64,5 @@
   "summaryEffortDefault": "Use the model default",
   "summaryEffortUnknown": "The live catalog lists no reasoning effort for this summary model, so only its default is available.",
   "summaryProviderNotice": "The selected history and this summary request's prompts and tool definitions are sent to {provider}. The chat model stays the same.",
-  "summaryScope": "Every compaction for this rule uses this model: folds the guard starts, manual /compact, and DSH's own compaction. The chat model stays the same."
+  "summaryScope": "Compactions for this rule use this model by default — including manual /compact and DSH's own — but a route another component already set for one request is kept."
 }

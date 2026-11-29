@@ -613,6 +613,56 @@ test('a failed routed summary warns, disposes, and does not fall back', async ()
   assert.match(probe.calls.warnings[0], /summary via cheap\/luna failed: model unavailable/)
 })
 
+test('a guard transaction keeps its route when the header still names the old chat model', async () => {
+  // After a model switch the header still names route A while the guard folds
+  // for route C. C's summary target is A itself, so the transaction request
+  // equals the header route; the old header rule (A -> B) must not rewrite it.
+  const headerRoute = { provider: 'a', model: 'old' }
+  const currentRoute = { provider: 'c', model: 'new' }
+  const oldTarget = { provider: 'b', model: 'other' }
+  const calls = { compacts: [] }
+  const { backend } = basicBackend(calls)
+  let seen
+  const probe = fixture({
+    backend,
+    previous: { config: headerRoute },
+    config: {
+      ...options,
+      total: 1500,
+      rules: [
+        { ...headerRoute, surchargeAtTokens: 1000, summaryTarget: oldTarget },
+        { ...currentRoute, surchargeAtTokens: 1000, summaryTarget: headerRoute },
+      ],
+    },
+    isolated: settings => ({
+      compactRegion() {
+        const request = {
+          provider: settings.summarizationProvider,
+          model: settings.summarizationModel,
+          sessionId: 'session-test',
+          purpose: 'compaction',
+        }
+        probe.dispatch(request)
+        seen = request
+        return { shadowedSeqs: [1] }
+      },
+    }),
+  })
+  await probe.step({ modelSelection: currentRoute })
+  assert.deepEqual(
+    [probe.calls.isolated[0].settings.summarizationProvider, probe.calls.isolated[0].settings.summarizationModel],
+    [headerRoute.provider, headerRoute.model],
+  )
+  // The marked transaction survives, and was not reported as a reroute.
+  assert.deepEqual([seen.provider, seen.model], [headerRoute.provider, headerRoute.model])
+  assert.doesNotMatch(probe.calls.logs.join('\n'), /routed a compaction summary/)
+  // The same route outside a transaction IS an un-routed manual fold and takes
+  // the header rule's target.
+  const manual = { provider: headerRoute.provider, model: headerRoute.model, sessionId: 'session-test', purpose: 'compaction' }
+  probe.dispatch(manual)
+  assert.deepEqual([manual.provider, manual.model], [oldTarget.provider, oldTarget.model])
+})
+
 test('a backend that is not Basic-like is reported instead of being replaced', async () => {
   const probe = fixture({
     backend: { config: {}, compactRegion: () => ({ shadowedSeqs: [1] }) },

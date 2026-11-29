@@ -64,5 +64,5 @@
   "summaryEffortDefault": "沿用模型默认",
   "summaryEffortUnknown": "实时目录未列出这个摘要模型的推理等级，只能沿用模型默认。",
   "summaryProviderNotice": "待压缩的历史和本次摘要请求的提示、工具定义会发送至 {provider}。主对话模型不变。",
-  "summaryScope": "这条规则的压缩都会使用这个模型：插件触发的折叠、手动 /compact 和 DSH 自带的压缩。主对话模型不变。"
+  "summaryScope": "这条规则的压缩默认使用这个模型（含手动 /compact 与 DSH 自带压缩）；如果其他组件已为某次压缩指定了别的路由，则保留该路由。"
 }

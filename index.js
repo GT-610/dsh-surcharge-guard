@@ -97,9 +97,16 @@ async function resolveSummaryEffort(ctx, rule, signal) {
  * of it can be recognised: a backend without that contract is reported rather
  * than mounted with settings it does not understand.
  */
-async function compactWithSummaryTarget(ctx, backend, rule, range, agent, signal, bound) {
+async function compactWithSummaryTarget(ctx, backend, rule, range, agent, signal, bound, activeRoutes) {
   const { summaryTarget } = rule
   const route = `${summaryTarget.provider}/${summaryTarget.model}`
+  // The reroute listener reads the session header, which still names the
+  // PREVIOUS chat route until the next request is built. Mark this transaction
+  // while it runs so the listener cannot mistake its explicit route for an
+  // un-routed manual fold and overwrite it with the old header's rule.
+  const session = (agent )?.session
+  const transactionKey = session === undefined ? undefined : String(session.id)
+  if (transactionKey !== undefined) activeRoutes.set(transactionKey, summaryTarget)
   try {
     const config = backend.config
     const supportsRoute = typeof config?.summarizationProvider === 'string'
@@ -145,6 +152,8 @@ async function compactWithSummaryTarget(ctx, backend, rule, range, agent, signal
     // Cancellation keeps its own identity; only a summary failure is renamed.
     signal.throwIfAborted()
     throw new Error(`summary via ${route} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+  } finally {
+    if (transactionKey !== undefined) activeRoutes.delete(transactionKey)
   }
 }
 
@@ -226,7 +235,7 @@ function ratioFor(calibrations, dispatchRatios, session, selection, measurement,
   return ratio
 }
 
-async function enforce(ctx, config, event, messages, attempts, calibrations, dispatchRatios, generation) {
+async function enforce(ctx, config, event, messages, attempts, calibrations, dispatchRatios, activeRoutes, generation) {
   const { agent, signal, modelSelection, turn } = event
   const selection = modelSelection ?? agent.model?.current()
   if (selection === undefined) return
@@ -320,7 +329,7 @@ async function enforce(ctx, config, event, messages, attempts, calibrations, dis
           const before = projected
           const result = rule.summaryTarget === undefined
             ? await compaction.compactRegion(range.start, range.end, agent, signal)
-            : await compactWithSummaryTarget(ctx, compaction, rule, range, agent, signal, bound)
+            : await compactWithSummaryTarget(ctx, compaction, rule, range, agent, signal, bound, activeRoutes)
           if (signal.aborted) return
           reread()
           budget.attempts = 0
@@ -396,7 +405,7 @@ async function enforce(ctx, config, event, messages, attempts, calibrations, dis
   try {
     result = rule.summaryTarget === undefined
       ? await compaction.compactRegion(range.start, range.end, agent, signal)
-      : await compactWithSummaryTarget(ctx, compaction, rule, range, agent, signal, bound)
+      : await compactWithSummaryTarget(ctx, compaction, rule, range, agent, signal, bound, activeRoutes)
   } catch (error) {
     if (signal.aborted) return
     // A failed summary is one spent attempt, not a reason to stop protecting
@@ -437,18 +446,27 @@ async function enforce(ctx, config, event, messages, attempts, calibrations, dis
  * model that really ran.
  *
  * Only an un-routed summary is rewritten: one still aimed at the session's own
- * route. A call already at the rule's target (the guard's own isolated
- * transaction) needs nothing unless the rule's effort is missing, and a call
- * some other component already pointed at a different route is left alone
- * rather than fought over.
+ * route. A call already at the rule's target needs nothing unless the rule's
+ * effort is missing, and a call some other component already pointed at a
+ * different route is left alone rather than fought over.
+ *
+ * The guard's own isolated transaction is marked while it runs. Its route was
+ * chosen from the CURRENT selection, while the session header still names the
+ * previous chat route; without the marker, a manual fold for a new model could
+ * be rewritten by the old route's rule. The marker, not the header, decides
+ * that case.
  *
  * @param ctx - context providing the `sessions` service.
  * @param config - normalized configuration for this event.
  * @param options - the outgoing request, mutated in place when it is rewritten.
  * @param warned - routes whose frozen request was already reported.
+ * @param activeRoutes - session id to the route a guard transaction is using.
  */
-function routeCompaction(ctx, config, options, warned) {
+function routeCompaction(ctx, config, options, warned, activeRoutes) {
   if (options.purpose !== 'compaction' || options.sessionId === undefined) return
+  // This request belongs to a guard transaction that already carries its own
+  // route; the session header may still name an older chat model.
+  if (activeRoutes.has(String(options.sessionId))) return
   let session
   try {
     const sessions = ctx.get('sessions')
@@ -521,6 +539,8 @@ export function apply(ctx, rawConfig) {
   const dispatchRatios = new Map()
   /** Summary routes whose request could not be rewritten because it was frozen. */
   const frozenRoutes = new Set()
+  /** Route of each session's in-flight guard transaction, keyed by session id. */
+  const activeRoutes = new Map()
 
   ctx.on('agent/pre-step', async (event, next) => {
     // Let native compaction and other downstream middleware run first, then
@@ -533,7 +553,7 @@ export function apply(ctx, rawConfig) {
     try {
       const config = normalizeConfig(rawConfig)
       if (!config.enabled || config.rules.length === 0 || config.maxAttempts === 0) return decision
-      await enforce(ctx, config, event, decision.messages, attempts, calibrations, dispatchRatios, generation)
+      await enforce(ctx, config, event, decision.messages, attempts, calibrations, dispatchRatios, activeRoutes, generation)
     } catch (error) {
       // A refused dispatch is the one failure this middleware must propagate:
       // swallowing it would send the over-line request it exists to prevent.
@@ -562,7 +582,7 @@ export function apply(ctx, rawConfig) {
     // Routing is a rule setting, not part of the line policy: turning the
     // attempt budget or the hard line off must not move summaries back onto
     // the chat model.
-    routeCompaction(ctx, config, options, frozenRoutes)
+    routeCompaction(ctx, config, options, frozenRoutes, activeRoutes)
     if (config.maxAttempts === 0 || !config.enforceLine) return next()
     if (options.purpose !== undefined || options.sessionId === undefined) return next()
     const rule = ruleFor(config, options)

@@ -9,7 +9,10 @@
   object is shared with the adapter, which resolves its provider after the waterfall, and
   Basic records the rewritten route on `compaction/summary`, so the durable event names the
   model that really ran. A summary already at the target, or one another component pointed
-  at a different route, is left alone. Routing is independent of the attempt budget and the
+  at a different route, is left alone; a frozen request is reported and kept on its route.
+  The guard marks its own in-flight transaction, so the session header's older rule cannot
+  override the route that transaction chose after a model switch. Routing is independent of
+  the attempt budget and the
   hard line, and the settings page now says so under the picker. An unsupported effort or an
   under-capacity route fails that manual/native compaction instead of falling back; docs and
   tests cover the manual path against the installed DSH.
