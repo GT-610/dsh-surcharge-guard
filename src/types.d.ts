@@ -127,6 +127,11 @@ interface SessionLike {
   requestHeader(): RequestHeader | undefined
 }
 
+/** `sessions` service, narrowed to the lookup a compaction reroute makes. */
+interface SessionsService {
+  get(id: unknown): SessionLike | undefined
+}
+
 /** Journal event, narrowed to the kinds the guard inspects. */
 interface SessionEvent {
   seq: number
@@ -249,6 +254,8 @@ type StepDecision = { kind: 'reject' } | {
 interface StreamRequest extends Route {
   sessionId?: unknown
   purpose?: string
+  /** Per-call override, set by an effort-bound view or by a reroute. */
+  reasoningEffort?: string
   messages?: ChatMessage[]
   tools?: unknown[]
 }

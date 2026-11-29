@@ -68,11 +68,15 @@ async function run({ maxAttempts = 1, stubSummarizer = true, anchor } = {}) {
       }
       return config
     }
-    stream(options) { return reply(options) }
+    // Dispatch the real waterfall so the guard's compaction reroute is part of
+    // the call, exactly as it is on the host.
+    stream(options) { return this.ctx.waterfall(this, 'llm/stream', options, () => reply(options)) }
   }
   const llm = new OfflineLlm(ctx)
   assert.equal(typeof llm.stream, 'function', 'the effort override rides on a real service')
-  ctx.provide('sessions', {})
+  // The compaction reroute resolves the routed chat model through this
+  // service, exactly as the guard does when it is mounted on the host.
+  ctx.provide('sessions', { get: id => String(id) === String(session.id) ? session : undefined })
   const meter = new TokenMeter(ctx)
   const Engine = stubSummarizer ? OfflineCompaction : BasicCompactionEngine
   const engine = new Engine(ctx.isolate('compaction'), { auto: false })
@@ -104,7 +108,7 @@ async function run({ maxAttempts = 1, stubSummarizer = true, anchor } = {}) {
     }, { surfaceOp: 'append' })
     session.append('step/end', { turn: 1, step: 1 })
   }
-  return { ctx, session, route, agent, signal, summaries, streams, resolutions, meter, user, agentEvents }
+  return { ctx, session, route, agent, signal, summaries, streams, resolutions, meter, user, engine, agentEvents }
 }
 
 test('installed DSH: real waterfall, token meter and summary transaction', { skip: !useInstalled }, async () => {
@@ -349,5 +353,51 @@ test('installed DSH: the dispatch gate blocks an over-line request on the real w
     assert.equal(streams.length, 0)
   } finally {
     await fiber.dispose()
+  }
+})
+
+test('installed DSH: a manual compaction is routed to the rule summary model', { skip: !useInstalled }, async () => {
+  // `/compact` calls `compactRegion` on the preset backend, which keeps no
+  // route of its own: without the reroute this summary is written by the chat
+  // model. The real LLM waterfall must hand the adapter the rule's route.
+  const anchor = { history: [], usage: { inputTokens: 20_000, outputTokens: 100, totalTokens: 20_100 } }
+  const run1 = await run({ stubSummarizer: false, anchor })
+  const target = { provider: 'offline-summary', model: 'cheap' }
+  const fiber = run1.ctx.plugin({ apply: guard.apply, Config: guard.Config, inject: guard.inject }, {
+    rules: [{ ...run1.route, surchargeAtTokens: 1_000_000, summaryTarget: target }],
+    maxAttempts: 1,
+  })
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    const nodes = run1.meter.measure(run1.session, { config: run1.route }).nodes
+    assert.ok(nodes.length >= 2, 'the Harness seeded at least two surface nodes')
+    await run1.engine.compactRegion(nodes[0].seq, nodes[1].seq, run1.agent, run1.signal)
+    assert.equal(run1.streams.length, 1)
+    assert.deepEqual([run1.streams[0].provider, run1.streams[0].model], [target.provider, target.model])
+    assert.equal(run1.streams[0].purpose, 'compaction')
+    // Basic records the request route on the checkpoint, so the durable event
+    // names the model that really wrote it.
+    const summary = run1.session.snapshotEvents().find(event => event.type === 'compaction/summary')
+    assert.deepEqual([summary.data.provider, summary.data.model], [target.provider, target.model])
+  } finally {
+    await fiber.dispose()
+  }
+
+  // Control: the same manual fold without a summary model keeps the chat route.
+  const run2 = await run({ stubSummarizer: false, anchor })
+  const control = run2.ctx.plugin({ apply: guard.apply, Config: guard.Config, inject: guard.inject }, {
+    rules: [{ ...run2.route, surchargeAtTokens: 1_000_000 }],
+    maxAttempts: 1,
+  })
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    const nodes = run2.meter.measure(run2.session, { config: run2.route }).nodes
+    await run2.engine.compactRegion(nodes[0].seq, nodes[1].seq, run2.agent, run2.signal)
+    assert.equal(run2.streams.length, 1)
+    assert.deepEqual([run2.streams[0].provider, run2.streams[0].model], [run2.route.provider, run2.route.model])
+    const summary = run2.session.snapshotEvents().find(event => event.type === 'compaction/summary')
+    assert.deepEqual([summary.data.provider, summary.data.model], [run2.route.provider, run2.route.model])
+  } finally {
+    await control.dispose()
   }
 })

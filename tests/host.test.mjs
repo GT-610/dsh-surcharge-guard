@@ -48,6 +48,8 @@ function fixture({ config = options, total = 900, previous, available = true, sh
       if (!available) return undefined
       if (key === 'toolResultPruner') return pruner
       if (key === 'llm') return llm === undefined ? undefined : traced(llm)
+      // The compaction reroute reads the routed chat model off the session.
+      if (key === 'sessions') return { get: id => String(id) === String(session.id) ? session : undefined }
       if (root) return key === 'compaction' ? compaction : undefined
       return key === 'agentPresets' ? { serviceFor(owner, name) {
         calls.services.push({ owner, name })
@@ -859,4 +861,145 @@ test('a truncated summary warns, keeps the history, and is not mistaken for a ba
   await probe.step({ turn: 3 })
   assert.match(probe.calls.warnings[1], /budget exhausted/)
   assert.deepEqual(probe.session.surface.nodes, surface)
+})
+
+// ---- routing compactions the guard did not start -----------------------------
+
+const compactionRequest = () => ({
+  provider: route.provider,
+  model: route.model,
+  sessionId: 'session-test',
+  purpose: 'compaction',
+  messages: [{ role: 'user', tokens: 10 }],
+})
+
+test('a compaction the guard did not start is routed to the rule summary model', async () => {
+  // The preset backend keeps no route of its own, so manual `/compact` and DSH's
+  // native pressure compaction ask for the session's chat model. The listener
+  // owns that seam and must move both onto the rule's summary model.
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] },
+  })
+  const request = compactionRequest()
+  assert.equal(probe.dispatch(request).dispatched, true)
+  assert.deepEqual(request, { ...compactionRequest(), provider: summaryTarget.provider, model: summaryTarget.model })
+  assert.match(probe.calls.logs.join('\n'), /routed a compaction summary from p\/guarded to cheap\/luna/)
+})
+
+test('the reroute carries the rule reasoning effort and leaves a chat request alone', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: {
+      ...options,
+      rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('low') }],
+    },
+  })
+  const request = compactionRequest()
+  probe.dispatch(request)
+  assert.equal(request.reasoningEffort, 'low')
+
+  // A chat request is not a summary and must keep the route the user chose.
+  const chat = { provider: route.provider, model: route.model, sessionId: 'session-test' }
+  probe.dispatch(chat)
+  assert.deepEqual(chat, { provider: route.provider, model: route.model, sessionId: 'session-test' })
+})
+
+test('a rule without a summary model leaves the session route in place', async () => {
+  const probe = fixture({ previous: { config: route } })
+  const request = compactionRequest()
+  probe.dispatch(request)
+  assert.deepEqual(request, compactionRequest())
+  assert.doesNotMatch(probe.calls.logs.join('\n'), /routed a compaction summary/)
+})
+
+test('routing does not depend on the attempt budget or the hard line', async () => {
+  // Both switches govern the guard's own protection; the summary model is a
+  // rule setting, so summaries keep the route even when protection is off.
+  const probe = fixture({
+    previous: { config: route },
+    config: {
+      ...options,
+      maxAttempts: 0,
+      enforceLine: false,
+      rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }],
+    },
+  })
+  const request = compactionRequest()
+  probe.dispatch(request)
+  assert.equal(request.provider, summaryTarget.provider)
+  assert.equal(request.model, summaryTarget.model)
+})
+
+test('a disabled guard does not reroute anything', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: {
+      ...options,
+      enabled: false,
+      rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }],
+    },
+  })
+  const request = compactionRequest()
+  probe.dispatch(request)
+  assert.deepEqual(request, compactionRequest())
+})
+
+test('a summary another component already routed is not fought over', async () => {
+  // A preset's own summarization route, or another plugin's choice, is an
+  // explicit decision; the guard only replaces the session's un-routed default.
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] },
+  })
+  const request = { ...compactionRequest(), provider: 'q', model: 'elsewhere' }
+  probe.dispatch(request)
+  assert.deepEqual(request, { ...compactionRequest(), provider: 'q', model: 'elsewhere' })
+})
+
+test('a summary already at the target only gains a missing effort', async () => {
+  // This is the guard's own isolated transaction: the backend already carries
+  // the route, so the reroute must not log a move, but it can complete the
+  // effort a hand-edited config left out.
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }] },
+  })
+  const request = { ...compactionRequest(), provider: summaryTarget.provider, model: summaryTarget.model }
+  probe.dispatch(request)
+  assert.equal(request.reasoningEffort, 'high')
+  assert.doesNotMatch(probe.calls.logs.join('\n'), /routed a compaction summary/)
+
+  // Without an effort there is nothing left to do.
+  const plain = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] },
+  })
+  const kept = { ...compactionRequest(), provider: summaryTarget.provider, model: summaryTarget.model }
+  plain.dispatch(kept)
+  assert.deepEqual(kept, { ...compactionRequest(), provider: summaryTarget.provider, model: summaryTarget.model })
+})
+
+test('a frozen request is reported once and left on its route', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] },
+  })
+  const request = Object.freeze(compactionRequest())
+  probe.dispatch(request)
+  probe.dispatch(request)
+  assert.equal(request.provider, route.provider)
+  assert.equal(probe.calls.warnings.filter(text => /is frozen/.test(text)).length, 1)
+})
+
+test('a missing session or header leaves the summary on its route', async () => {
+  for (const overrides of [
+    { config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] } },
+    { previous: undefined, config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] } },
+  ]) {
+    const probe = fixture(overrides)
+    const request = { ...compactionRequest(), sessionId: 'unknown-session' }
+    probe.dispatch(request)
+    assert.deepEqual(request, { ...compactionRequest(), sessionId: 'unknown-session' })
+  }
 })

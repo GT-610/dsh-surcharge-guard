@@ -422,6 +422,70 @@ async function enforce(ctx: Context, config: GuardConfig, event: PreStepEvent, m
   return enforceLine()
 }
 
+/**
+ * Point one compaction summary at the model its rule chose.
+ *
+ * Manual `/compact` and DSH's own pressure compaction summarize through the
+ * preset's Basic backend, which keeps no route of its own and so inherits the
+ * session's last request route. A rule's summary model should cover those too,
+ * and every summary passes through this one seam, so the request is rewritten
+ * here. The waterfall hands all listeners the same request object and `next()`
+ * takes no arguments, so the object has to change in place for the adapter —
+ * which resolves its provider from that object after the chain — to dispatch
+ * the new route. Basic records `options.provider`/`options.model` on the
+ * checkpoint it writes, so the durable `compaction/summary` then names the
+ * model that really ran.
+ *
+ * Only an un-routed summary is rewritten: one still aimed at the session's own
+ * route. A call already at the rule's target (the guard's own isolated
+ * transaction) needs nothing unless the rule's effort is missing, and a call
+ * some other component already pointed at a different route is left alone
+ * rather than fought over.
+ *
+ * @param ctx - context providing the `sessions` service.
+ * @param config - normalized configuration for this event.
+ * @param options - the outgoing request, mutated in place when it is rewritten.
+ * @param warned - routes whose frozen request was already reported.
+ */
+function routeCompaction(ctx: Context, config: GuardConfig, options: StreamRequest, warned: Set<string>): void {
+  if (options.purpose !== 'compaction' || options.sessionId === undefined) return
+  let session: SessionLike | undefined
+  try {
+    const sessions = ctx.get<SessionsService>('sessions')
+    if (sessions === undefined || typeof sessions.get !== 'function') return
+    session = sessions.get(options.sessionId)
+  } catch {
+    return
+  }
+  if (typeof session?.requestHeader !== 'function') return
+  const routed = session.requestHeader()?.config
+  if (routed === undefined || routed.provider === '' || routed.model === '') return
+  const target = ruleFor(config, routed)?.summaryTarget
+  if (target === undefined) return
+  const onRouted = options.provider === routed.provider && options.model === routed.model
+  const onTarget = options.provider === target.provider && options.model === target.model
+  if (!onRouted && !onTarget) return
+  const effort = target.reasoningEffort
+  const routeChanged = !onTarget
+  if (!routeChanged && (effort === undefined || options.reasoningEffort === effort)) return
+  if (Object.isFrozen(options)) {
+    const key = `${target.provider}\u0000${target.model}`
+    if (!warned.has(key)) {
+      warned.add(key)
+      ctx.logger.warn(`surcharge guard: the compaction request for ${target.provider}/${target.model} is frozen; `
+        + `leaving it on ${options.provider}/${options.model}`)
+    }
+    return
+  }
+  const from = `${options.provider}/${options.model}`
+  options.provider = target.provider
+  options.model = target.model
+  if (effort !== undefined) options.reasoningEffort = effort
+  if (routeChanged) {
+    ctx.logger.info(`surcharge guard: routed a compaction summary from ${from} to ${target.provider}/${target.model}`)
+  }
+}
+
 /** All fields are volatile so edits apply without restarting a running agent. */
 export const Config = z.object({
   enabled: z.boolean().default(true).volatile(),
@@ -455,6 +519,8 @@ export function apply(ctx: Context, rawConfig: any) {
   const attempts = new WeakMap()
   const calibrations = new WeakMap()
   const dispatchRatios = new Map()
+  /** Summary routes whose request could not be rewritten because it was frozen. */
+  const frozenRoutes = new Set<string>()
 
   ctx.on('agent/pre-step', async (event: PreStepEvent, next: () => Promise<StepDecision>) => {
     // Let native compaction and other downstream middleware run first, then
@@ -486,11 +552,18 @@ export function apply(ctx: Context, rawConfig: any) {
    * once the loop refreshes the system prompt or admits late context. This
    * prices the exact outgoing request instead, with the same route ratio. A
    * compaction summary is exempt: it is the recovery mechanism, and its own
-   * route may be a different, unguarded model.
+   * route may be a different, unguarded model. Before that exemption, a
+   * summary is pointed at the model its rule chose — including the manual and
+   * native folds the guard did not start.
    */
   ctx.on('llm/stream', (options: StreamRequest, next: () => unknown) => {
     const config = normalizeConfig(rawConfig)
-    if (!config.enabled || config.maxAttempts === 0 || !config.enforceLine) return next()
+    if (!config.enabled) return next()
+    // Routing is a rule setting, not part of the line policy: turning the
+    // attempt budget or the hard line off must not move summaries back onto
+    // the chat model.
+    routeCompaction(ctx, config, options, frozenRoutes)
+    if (config.maxAttempts === 0 || !config.enforceLine) return next()
     if (options.purpose !== undefined || options.sessionId === undefined) return next()
     const rule = ruleFor(config, options)
     if (rule === undefined) return next()
