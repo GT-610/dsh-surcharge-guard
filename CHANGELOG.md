@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- Let a rule's summary model cover every compaction, not just the guard's own folds. Manual
+  `/compact` and DSH's pressure/overflow compaction run through the preset's Basic backend,
+  which keeps no route of its own and therefore summarized on the chat model even when the
+  rule named a cheaper one. The `llm/stream` listener now rewrites an un-routed summary's
+  provider and model (and the rule's reasoning effort) in place before dispatch; the request
+  object is shared with the adapter, which resolves its provider after the waterfall, and
+  Basic records the rewritten route on `compaction/summary`, so the durable event names the
+  model that really ran. A summary already at the target, or one another component pointed
+  at a different route, is left alone. Routing is independent of the attempt budget and the
+  hard line, and the settings page now says so under the picker. An unsupported effort or an
+  under-capacity route fails that manual/native compaction instead of falling back; docs and
+  tests cover the manual path against the installed DSH.
 - Move the sources to TypeScript. `src/logic.ts`, `src/index.ts` and `src/client.ts` are the
   sources of truth; `logic.js`, `index.js` and `client.js` stay committed runtime artifacts that
   the package `exports` point at, so a checkout still runs without a build step. `tsc --noEmit`
