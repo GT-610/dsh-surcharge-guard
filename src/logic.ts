@@ -167,6 +167,45 @@ export function compactionVerdict({
 }
 
 /**
+ * Build the log-only record the transcript row reads.
+ *
+ * Keeping the payload shape next to {@link compactionVerdict} makes the
+ * comparison and the facts it publishes one unit; the Host only supplies the
+ * observed call and the transaction's trigger.
+ *
+ * @param options - the selected call, rule target, trigger, and failure text.
+ * @returns a JSON-serializable record with only defined fields.
+ */
+export function compactionRecord({
+  provider, model, expected, reasoningEffort, observed, trigger, note, error,
+}: {
+  provider: string
+  model: string
+  expected?: Route & { reasoningEffort?: string }
+  reasoningEffort?: string
+  observed: boolean
+  trigger: string
+  note?: string
+  error?: string
+}): Record<string, unknown> {
+  const verdict = compactionVerdict({ expected, provider, model, reasoningEffort, observed })
+  const trimmed = typeof error === 'string' && error.length > 0
+    ? error.length > 400 ? `${error.slice(0, 400)}…` : error
+    : undefined
+  return {
+    provider,
+    model,
+    trigger,
+    verdict,
+    observed,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(expected === undefined ? {} : { expected }),
+    ...(note === undefined ? {} : { note }),
+    ...(trimmed === undefined ? {} : { error: trimmed }),
+  }
+}
+
+/**
  * Price the tool-schema part of a request envelope the way the meter does.
  *
  * The meter compares a provider count against exactly this price before it

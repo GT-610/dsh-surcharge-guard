@@ -1,3 +1,5 @@
 packages:
   - .
+# @deepseek-ai/dsh-session is a dev import for the Host record types; install
+# its cordis/scope peers so the local unit tests can load it.
 autoInstallPeers: true

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import {
   normalizeRule, normalizeConfig, ruleFor, balanceCuts, selectRange, retentionBudget, foldFloor,
   estimateToolsTokens, usageTokens, observedRatio, blendRatio, calibratedPressure, attemptPolicy,
-  CALIBRATION, compactionVerdict,
+  CALIBRATION, compactionVerdict, compactionRecord,
 } from '../logic.js'
 
 test('normalizeRule rejects unusable entries', () => {
@@ -370,4 +370,24 @@ test('compactionVerdict compares the dispatched route and effort with the rule',
   assert.equal(compactionVerdict(call({ expected: defaulted, reasoningEffort: undefined })), 'match')
   // ...while another layer imposing one does not.
   assert.equal(compactionVerdict(call({ expected: defaulted, reasoningEffort: 'low' })), 'extra')
+})
+
+test('compactionRecord publishes only defined fields and truncates errors', () => {
+  const expected = { provider: 'p', model: 'm', reasoningEffort: 'high' }
+  assert.deepEqual(compactionRecord({
+    provider: 'p', model: 'm', expected, reasoningEffort: 'high', observed: true,
+    trigger: 'manual', note: 'routed',
+  }), {
+    provider: 'p', model: 'm', trigger: 'manual', verdict: 'match', observed: true,
+    reasoningEffort: 'high', expected, note: 'routed',
+  })
+  // A record without a target or call omits both optional facts.
+  const plain = compactionRecord({ provider: 'p', model: 'm', observed: false, trigger: 'auto' })
+  assert.deepEqual(plain, { provider: 'p', model: 'm', trigger: 'auto', verdict: 'none', observed: false })
+  // The log carries a bounded error, not an arbitrarily large provider message.
+  const failed = compactionRecord({
+    provider: 'p', model: 'm', observed: true, trigger: 'auto', error: 'x'.repeat(500),
+  })
+  assert.equal(failed.error.length, 401)
+  assert.ok(failed.error.endsWith('…'))
 })

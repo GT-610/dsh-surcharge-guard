@@ -95,7 +95,10 @@ type CompactionTrigger = GuardFoldTrigger | 'manual' | 'auto'
 interface CompactionTransaction {
   compactionId?: string
   trigger: CompactionTrigger
-  expected?: SummaryTarget
+  /** Target a guard fold chose at start; absent for every other transaction. */
+  guardTarget?: SummaryTarget
+  /** Committed chat route at start, used to resolve the rule once the fold ends. */
+  headerRoute?: CompactionCallRoute
   calls: CompactionCall[]
   intervention?: CompactionIntervention
   summary?: { provider: string, model: string }

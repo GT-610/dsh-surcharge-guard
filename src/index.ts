@@ -1,7 +1,7 @@
 /** Host-side surcharge protection: compact early, enforce the line as a hard boundary. */
 import z from '@deepseek-ai/schemastery'
 import {
-  DEFAULTS, attemptPolicy, blendRatio, calibratedPressure, compactionVerdict, estimateToolsTokens,
+  DEFAULTS, attemptPolicy, blendRatio, calibratedPressure, compactionRecord, estimateToolsTokens,
   foldFloor, normalizeConfig, observedRatio, retentionBudget, ruleFor, selectRange,
 } from './logic.js'
 
@@ -131,6 +131,28 @@ async function resolveSummaryEffort(ctx: Context, rule: Rule, signal: AbortSigna
 }
 
 /**
+ * The committed chat route for one session, copied for later rule resolution.
+ *
+ * The header still changes with the next chat request, so the tracker keeps a
+ * value copy from the moment the compaction started.
+ */
+function headerRouteOf(session: unknown): CompactionCallRoute | undefined {
+  try {
+    const routed = (session as SessionLike).requestHeader?.()?.config
+    if (routed === undefined || routed.provider === '' || routed.model === '') return undefined
+    return {
+      provider: routed.provider,
+      model: routed.model,
+      ...(typeof routed.reasoningEffort === 'string' && routed.reasoningEffort !== ''
+        ? { reasoningEffort: routed.reasoningEffort }
+        : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The route and rule target that own this session's compactions right now.
  *
  * Returns the committed chat route alongside the target, so the reroute
@@ -230,8 +252,8 @@ function setIntervention(
 /**
  * Follow one compaction transaction through the session log.
  *
- * `compaction/start` opens it, so the rule target is captured from the route
- * in force when the fold began rather than after it. The durable
+ * `compaction/start` copies the committed chat route, so the rule resolved at
+ * the end describes the model that owned the fold, not one selected later. The durable
  * `compaction/summary` names the model that rewrote the history; the effort is
  * not in that event, so it comes from the request the waterfall observed. The
  * record lands after `compaction/end`, when both facts exist and a failed
@@ -252,27 +274,19 @@ function trackCompactionEvent(
   if (key === '') return
 
   if (event.type === 'compaction/start') {
-    let config: GuardConfig
-    try {
-      config = normalizeConfig(rawConfig)
-    } catch {
-      return
-    }
-    if (!config.showSummaryRoute) {
-      transactions.delete(key)
-      return
-    }
     const data = event.data ?? {}
     // A guard transaction already chose its target, and after a model switch
     // the header still names the previous chat route, so its own choice wins.
-    const expected = activeRoutes.get(key) ?? summaryTargetForSession(config, session)?.target
+    const guardTarget = activeRoutes.get(key)
+    const headerRoute = headerRouteOf(session)
     const trigger = guardTriggers.get(key)
       ?? (data.sourceCommandId !== undefined ? 'manual' : 'auto')
     transactions.set(key, {
       calls: [],
       trigger,
       ...(typeof data.compactionId === 'string' ? { compactionId: data.compactionId } : {}),
-      ...(expected === undefined ? {} : { expected }),
+      ...(guardTarget === undefined ? {} : { guardTarget }),
+      ...(headerRoute === undefined ? {} : { headerRoute }),
     })
     return
   }
@@ -294,8 +308,8 @@ function trackCompactionEvent(
   transactions.delete(key)
   if (transaction.compactionId !== undefined && typeof event.data?.compactionId === 'string'
     && event.data.compactionId !== transaction.compactionId) return
-  // Re-read the switch so turning the row off mid-transaction still suppresses
-  // it; the rule target above is intentionally the one captured at start.
+  // The switch is read at the end so a toggle applies to a transaction that is
+  // already running; the header route was copied at start for this resolution.
   let config: GuardConfig
   try {
     config = normalizeConfig(rawConfig)
@@ -303,6 +317,10 @@ function trackCompactionEvent(
     return
   }
   if (!config.showSummaryRoute) return
+  const expected = transaction.guardTarget
+    ?? (transaction.headerRoute === undefined
+      ? undefined
+      : ruleFor(config, transaction.headerRoute)?.summaryTarget)
   const call = pickCompactionCall(transaction.calls, transaction.summary)
   const provider = transaction.summary?.provider ?? call?.provider
   const model = transaction.summary?.model ?? call?.model
@@ -310,29 +328,17 @@ function trackCompactionEvent(
   // there is nothing to verify, so it leaves no row.
   if (provider === undefined || model === undefined) return
   const observed = call !== undefined
-  const reasoningEffort = call?.reasoningEffort
-  const verdict = compactionVerdict({
-    expected: transaction.expected,
-    provider,
-    model,
-    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-    observed,
-  })
   const rawError = event.data?.error
-  const error = typeof rawError === 'string' && rawError.length > 0
-    ? rawError.length > 400 ? `${rawError.slice(0, 400)}…` : rawError
-    : undefined
-  const payload: Record<string, unknown> = {
+  const payload = compactionRecord({
     provider,
     model,
-    trigger: transaction.trigger,
-    verdict,
+    ...(expected === undefined ? {} : { expected }),
+    ...(call?.reasoningEffort === undefined ? {} : { reasoningEffort: call.reasoningEffort }),
     observed,
-    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-    ...(transaction.expected === undefined ? {} : { expected: transaction.expected }),
+    trigger: transaction.trigger,
     ...(call?.note === undefined ? {} : { note: call.note }),
-    ...(error === undefined ? {} : { error }),
-  }
+    ...(typeof rawError === 'string' && rawError.length > 0 ? { error: rawError } : {}),
+  })
   // Appending inside this dispatch is a reentrant write; the record lands once
   // the publication boundary closes.
   queueMicrotask(() => {

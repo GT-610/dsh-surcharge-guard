@@ -154,7 +154,7 @@ function fixture({ config = options, total = 900, previous, available = true, sh
     logger: { info: text => calls.logs.push(text), warn: text => calls.warnings.push(text) },
   }
   apply(ctx, config, {
-    record: (owner, type, data) => { calls.records.push({ session: owner, type, data }) },
+    record: (_owner, type, data) => { calls.records.push({ type, data }) },
   })
   async function step({ turn = 1, signal = new AbortController().signal, modelSelection = route, claimed = [],
     decision = { kind: 'enter', messages: claimed }, beforeDecision } = {}) {
@@ -1094,7 +1094,6 @@ test('records a rerouted manual compaction with its effort and verdict', async (
 
   assert.equal(probe.calls.records.length, 1)
   assert.deepEqual(probe.calls.records[0], {
-    session: probe.session,
     type: 'plugin:dsh-surcharge-guard/compaction',
     data: {
       provider: summaryTarget.provider,
@@ -1281,4 +1280,35 @@ test('a later listener overriding the route suppresses the routed note', async (
   const { data } = probe.calls.records[0]
   assert.equal(data.verdict, 'route')
   assert.equal(data.note, undefined)
+})
+
+test('turning the row off during a transaction suppresses its record', async () => {
+  const config = { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] }
+  const probe = fixture({ previous: { config: route }, config })
+  probe.emitEvent('compaction/start', { compactionId: 'c12', turn: 1 })
+  config.showSummaryRoute = false
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/summary', { compactionId: 'c12', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c12', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(probe.calls.records.length, 0)
+})
+
+test('turning the row on during a transaction records it', async () => {
+  const config = {
+    ...options, showSummaryRoute: false,
+    rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }],
+  }
+  const probe = fixture({ previous: { config: route }, config })
+  probe.emitEvent('compaction/start', { compactionId: 'c13', turn: 1 })
+  config.showSummaryRoute = true
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/summary', { compactionId: 'c13', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c13', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(probe.calls.records.length, 1)
+  assert.equal(probe.calls.records[0].data.verdict, 'match')
+  assert.deepEqual(probe.calls.records[0].data.expected, summaryTarget)
 })
