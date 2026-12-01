@@ -61,6 +61,8 @@ async function mount(t, { form = formStore(normal), page = false, bare, declared
   modelCatalog = async () => groups, catalogMissing = false } = {}) {
   const unserved = { getSnapshot: () => absent, subscribe: () => () => {} }
   let component
+  let nodeRenderer
+  let conversationDefinition
   let translations
   let namespace
   const module = moduleFactory(name => { assert.equal(name, 'react'); return React })
@@ -70,11 +72,25 @@ async function mount(t, { form = formStore(normal), page = false, bare, declared
       register(ns, dictionaries) { namespace = ns; translations = dictionaries.en },
       bind(ns) { assert.equal(ns, namespace); return key => translations[key] ?? `[${key}]` },
     },
+    inject(names, run) {
+      assert.deepEqual(names, ['uiConversation'])
+      run({
+        effect(action) { return action() },
+        uiConversation: { events: { register(definition) { conversationDefinition = definition } } },
+      })
+    },
     slots: {
-      inject(slot, run) { assert.equal(slot, 'plugins.bundle.config'); run() },
+      inject(slot, run) {
+        if (slot === 'plugins.bundle.config' || slot === 'conversation.chat.node') run()
+      },
       register(slot, renderer) {
-        assert.deepEqual(slot, { name: 'plugins.bundle.config', key: NS, locale: NS })
-        component = renderer
+        if (slot.name === 'plugins.bundle.config') {
+          assert.deepEqual(slot, { name: 'plugins.bundle.config', key: NS, locale: NS })
+          component = renderer
+          return
+        }
+        assert.deepEqual(slot, { name: 'conversation.chat.node', key: 'surcharge-compaction', locale: NS })
+        nodeRenderer = renderer
       },
     },
     get(key) {
@@ -112,7 +128,11 @@ async function mount(t, { form = formStore(normal), page = false, bare, declared
   const cellText = node => (node.children ?? [])
     .map(child => typeof child === 'string' ? child : cellText(child)).join('')
   const rowStatus = index => cellText(root.root.findAllByType('tr')[index].findAllByType('td')[4])
-  return { root, input, button, switchFor, flip, rowSwitch, rowStatus, text, click, form }
+  return {
+    root, input, button, switchFor, flip, rowSwitch, rowStatus, text, click, form,
+    nodeRenderer,
+    conversationDefinition: () => conversationDefinition,
+  }
 }
 
 const fieldLabel = `${en.colLine} ${rule.provider}/${rule.model}`
@@ -507,4 +527,79 @@ test('survives a stored null summary target instead of crashing the panel', asyn
   const ui = await mount(t, { form: formStore({ ...normal, rules: [{ ...rule, summaryTarget: null }] }) })
   assert.equal(select(ui).props.value, '')
   assert.equal(ui.root.root.findAllByProps({ 'aria-label': effortLabel() }).length, 0)
+})
+
+// ---- transcript row for the route each compaction actually used ---------------
+
+const compactionData = overrides => ({
+  provider: 'cheap', model: 'luna', reasoningEffort: 'high', manual: true,
+  trigger: 'manual', verdict: 'match', observed: true, note: 'routed', ...overrides,
+})
+
+async function renderRow(ui, data) {
+  let root
+  await act(async () => { root = create(h(ui.nodeRenderer, { node: { data } })) })
+  return { root, text: () => JSON.stringify(root.toJSON()) }
+}
+
+test('shows the compaction route row by default and saves turning it off', async t => {
+  const ui = await mount(t)
+  assert.equal(ui.switchFor(en.showSummaryRoute).props['aria-checked'], 'true')
+  await ui.flip(en.showSummaryRoute)
+  assert.deepEqual(ui.form.writes, [mutation('showSummaryRoute', false)])
+})
+
+test('renders the requested model, effort and trigger for a matching rule', async t => {
+  const ui = await mount(t)
+  const row = await renderRow(ui, compactionData())
+  assert.ok(row.text().includes(`${en.summaryBy} cheap/luna`))
+  assert.ok(row.text().includes(`${en.requestedEffort} high`))
+  assert.ok(row.text().includes(en.triggerManual))
+  assert.ok(row.text().includes(en.verdictMatch))
+  assert.ok(row.text().includes(en.noteRouted))
+})
+
+test('marks a route or effort that did not follow the rule', async t => {
+  const ui = await mount(t)
+  const foreign = await renderRow(ui, compactionData({ verdict: 'route', note: 'foreign' }))
+  assert.ok(foreign.text().includes(en.verdictRoute))
+  assert.ok(foreign.text().includes(en.noteForeign))
+  const effort = await renderRow(ui, compactionData({ verdict: 'effort', note: undefined }))
+  assert.ok(effort.text().includes(en.verdictEffort))
+})
+
+test('explains an unobserved effort and a failed compaction', async t => {
+  const ui = await mount(t)
+  const hidden = await renderRow(ui, compactionData({
+    reasoningEffort: undefined, observed: false, verdict: 'unobserved', note: undefined,
+  }))
+  assert.ok(hidden.text().includes(en.effortUnknown))
+  assert.ok(hidden.text().includes(en.verdictUnobserved))
+  const failed = await renderRow(ui, compactionData({
+    verdict: 'match', note: undefined, error: 'truncated at the token cap',
+  }))
+  assert.ok(failed.text().includes(en.compactionFailed.replace('{error}', 'truncated at the token cap')))
+})
+
+test('the node definition turns one compaction record into a visible row', async t => {
+  const ui = await mount(t)
+  const definition = ui.conversationDefinition()
+  assert.equal(definition.kind, 'surcharge-compaction')
+  const event = { seq: 42, type: 'plugin:dsh-surcharge-guard/compaction', data: compactionData() }
+  assert.deepEqual(definition.match(event), { id: '42', role: 'start' })
+  assert.equal(definition.match({ type: 'compaction/summary' }), null)
+
+  const node = definition.buildViewNode({
+    key: 'row-1', id: '42', start: { event, location: { kind: 'resolved' } }, matches: [],
+  })
+  assert.equal(node.kind, 'surcharge-compaction')
+  assert.equal(node.anchorSeq, 42)
+  assert.equal(node.data.provider, 'cheap')
+  assert.equal(node.data.reasoningEffort, 'high')
+  assert.equal(node.data.observed, true)
+  // A malformed record (no provider) produces no row rather than a broken one.
+  assert.equal(definition.buildViewNode({
+    start: { event: { seq: 7, type: 'plugin:dsh-surcharge-guard/compaction', data: {} } },
+    matches: [],
+  }), null)
 })

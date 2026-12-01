@@ -67,7 +67,26 @@ window.__ModuleLoader__.load({
       "summaryEffortDefault": "沿用模型默认",
       "summaryEffortUnknown": "实时目录未列出这个摘要模型的推理等级，只能沿用模型默认。",
       "summaryProviderNotice": "待压缩的历史和本次摘要请求的提示、工具定义会发送至 {provider}。主对话模型不变。",
-      "summaryScope": "这条规则的压缩默认使用这个模型（含手动 /compact 与 DSH 自带压缩）；如果其他组件已为某次压缩指定了别的路由，则保留该路由。"
+      "summaryScope": "这条规则的压缩默认使用这个模型（含手动 /compact 与 DSH 自带压缩）；如果其他组件已为某次压缩指定了别的路由，则保留该路由。",
+      "showSummaryRoute": "在压缩下显示摘要路由",
+      "showSummaryRouteHint": "每条压缩下多一行，显示实际请求的摘要模型与推理等级，并标注是否与规则一致。这一行只写入会话日志，不进入模型请求。",
+      "summaryBy": "摘要模型",
+      "requestedEffort": "请求等级",
+      "effortModelDefault": "模型默认",
+      "effortUnknown": "未知（未观察到请求）",
+      "triggerGuardSoft": "守卫软压缩",
+      "triggerGuardLine": "守卫硬线压缩",
+      "triggerManual": "手动 /compact",
+      "triggerAuto": "自动压缩",
+      "verdictMatch": "与规则一致",
+      "verdictRoute": "未按规则路由",
+      "verdictEffort": "等级与规则不符",
+      "verdictExtra": "另有组件指定了等级",
+      "verdictUnobserved": "等级未观察到",
+      "noteFrozen": "请求被冻结，未能改写",
+      "noteForeign": "另一组件已指定路由",
+      "noteRouted": "已按规则改道",
+      "compactionFailed": "压缩失败：{error}"
     }
 
     const en = {
@@ -131,7 +150,26 @@ window.__ModuleLoader__.load({
       "summaryEffortDefault": "Use the model default",
       "summaryEffortUnknown": "The live catalog lists no reasoning effort for this summary model, so only its default is available.",
       "summaryProviderNotice": "The selected history and this summary request's prompts and tool definitions are sent to {provider}. The chat model stays the same.",
-      "summaryScope": "Compactions for this rule use this model by default — including manual /compact and DSH's own — but a route another component already set for one request is kept."
+      "summaryScope": "Compactions for this rule use this model by default — including manual /compact and DSH's own — but a route another component already set for one request is kept.",
+      "showSummaryRoute": "Show the summary route under each compaction",
+      "showSummaryRouteHint": "Adds one line per compaction with the requested summary model and reasoning effort, marked against the rule. It is log-only and never enters the model request.",
+      "summaryBy": "Summary model",
+      "requestedEffort": "Requested effort",
+      "effortModelDefault": "model default",
+      "effortUnknown": "unknown (request not observed)",
+      "triggerGuardSoft": "guard soft fold",
+      "triggerGuardLine": "guard hard-line fold",
+      "triggerManual": "manual /compact",
+      "triggerAuto": "automatic compaction",
+      "verdictMatch": "matches the rule",
+      "verdictRoute": "not the rule's route",
+      "verdictEffort": "effort differs from the rule",
+      "verdictExtra": "another layer set the effort",
+      "verdictUnobserved": "effort not observed",
+      "noteFrozen": "request was frozen and could not be rewritten",
+      "noteForeign": "another component set the route",
+      "noteRouted": "rerouted to the rule",
+      "compactionFailed": "compaction failed: {error}"
     }
 
     const FAMILIES = [
@@ -141,6 +179,10 @@ window.__ModuleLoader__.load({
     ]
     const NAMESPACES = [`include:${NS}`, NS]
     const PROVIDER_NAMESPACES = ['include:llm-pi-ai', 'llm-pi-ai']
+    /** Log-only record the Host appends per finished compaction. */
+    const COMPACTION_RECORD = 'plugin:dsh-surcharge-guard/compaction'
+    /** Chat node kind the record is rendered as. */
+    const COMPACTION_KIND = 'surcharge-compaction'
     const EMPTY_SNAPSHOT = { status: 'unavailable', writable: false }
     const NO_SUBSCRIBE = () => () => {}
     const ruleKey = ({ provider, model }) => JSON.stringify([provider, model])
@@ -275,6 +317,11 @@ window.__ModuleLoader__.load({
       actions: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' },
       badge: { display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap' },
       off: { opacity: 0.5 },
+      note: {
+        padding: '2px 0 2px 30px', fontSize: '12px', lineHeight: 1.5,
+        color: 'var(--dsw-alias-label-secondary)',
+      },
+      noteWarning: { color: 'var(--dsw-alias-state-error-primary)' },
     }
 
     /** A colored dot so the rule's state reads before the label does. */
@@ -447,6 +494,51 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * One line under a compaction marker: the route and effort the summary
+     * request actually carried, and whether they agreed with the rule.
+     *
+     * The effort comes from the request observed at the LLM waterfall; the
+     * route also has the durable `compaction/summary` event behind it. A
+     * mismatch is shown in the error colour, while a row that only reports a
+     * route (no rule target) stays secondary.
+     */
+    function CompactionRouteRow({ t, node }) {
+      const data = node?.data ?? {}
+      if (typeof data.provider !== 'string' || typeof data.model !== 'string') return null
+      const observed = data.observed !== false
+      const effort = !observed
+        ? t('effortUnknown')
+        : typeof data.reasoningEffort === 'string' && data.reasoningEffort !== ''
+          ? data.reasoningEffort
+          : t('effortModelDefault')
+      const trigger = data.trigger === 'guard-soft' ? t('triggerGuardSoft')
+        : data.trigger === 'guard-line' ? t('triggerGuardLine')
+          : data.manual === true || data.trigger === 'manual' ? t('triggerManual')
+            : t('triggerAuto')
+      const error = typeof data.error === 'string' && data.error !== '' ? data.error : undefined
+      const warning = error !== undefined
+        ? t('compactionFailed').replace('{error}', () => error)
+        : data.verdict === 'route' ? t('verdictRoute')
+          : data.verdict === 'effort' ? t('verdictEffort')
+            : data.verdict === 'extra' ? t('verdictExtra')
+              : undefined
+      const verdict = warning !== undefined ? undefined
+        : data.verdict === 'match' ? t('verdictMatch')
+          : data.verdict === 'unobserved' ? t('verdictUnobserved')
+            : undefined
+      const note = data.note === 'frozen' ? t('noteFrozen')
+        : data.note === 'foreign' ? t('noteForeign')
+          : data.note === 'routed' ? t('noteRouted')
+            : undefined
+      return h('div', { style: styles.note },
+        `${t('summaryBy')} ${data.provider}/${data.model} · ${t('requestedEffort')} ${effort} · ${trigger}`,
+        warning === undefined ? null : h('span', { style: styles.noteWarning }, ` · ${warning}`),
+        verdict === undefined ? null : ` · ${verdict}`,
+        note === undefined ? null : ` · ${note}`,
+      )
+    }
+
     function modelFamily(model) {
       if (/(^|[-_/:])gpt(?=$|[-_/:0-9])/i.test(model)) return 'gpt'
       if (/(^|[-_/:])gemini(?=$|[-_/:0-9])/i.test(model)) return 'gemini'
@@ -541,6 +633,7 @@ window.__ModuleLoader__.load({
       const allOn = rules.length > 0 && onCount === rules.length
       const enabled = snapshot.value?.enabled !== false
       const enforceLine = snapshot.value?.enforceLine !== false
+      const showSummaryRoute = snapshot.value?.showSummaryRoute !== false
       const margin = snapshot.value?.safetyMarginTokens ?? 20000
       const retain = snapshot.value?.retainRatio ?? 0.16
       const maxAttempts = snapshot.value?.maxAttempts ?? 2
@@ -641,6 +734,8 @@ window.__ModuleLoader__.load({
             h(Toggle, { label: t('enabled'), checked: enabled, disabled, onChange: next => write('enabled', next) })),
           h(Row, { label: t('enforceLine'), hint: t('enforceLineHint') },
             h(Toggle, { label: t('enforceLine'), checked: enforceLine, disabled, onChange: next => write('enforceLine', next) })),
+          h(Row, { label: t('showSummaryRoute'), hint: t('showSummaryRouteHint') },
+            h(Toggle, { label: t('showSummaryRoute'), checked: showSummaryRoute, disabled, onChange: next => write('showSummaryRoute', next) })),
           scalarRow('margin', 'marginHint', margin, 'safetyMarginTokens'),
           scalarRow('retain', 'retainHint', retain, 'retainRatio', parseRatio, String),
           scalarRow('maxAttempts', 'maxAttemptsHint', maxAttempts, 'maxAttempts', parseTokens, String),
@@ -754,6 +849,58 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config', key: NS, locale: NS,
         }, props => h(Panel, { t: props.t ?? t, ctx, form: props.form })))
+        // The Host records one finished compaction per row. A keyed Chat Node
+        // seat draws it; nothing here touches the built-in compaction marker.
+        ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+          name: 'conversation.chat.node', key: COMPACTION_KIND, locale: NS,
+        }, ({ node }) => h(CompactionRouteRow, { t, node })))
+        ctx.inject?.(['uiConversation'], conversation => {
+          const events = conversation?.uiConversation?.events
+          if (events === undefined || typeof events.register !== 'function') return
+          try {
+            conversation.effect(() => events.register({
+              kind: COMPACTION_KIND,
+              target: 'chat',
+              match: (event) => (event?.type === COMPACTION_RECORD
+                ? { id: String(event.seq), role: 'start' }
+                : null),
+              start: () => ({}),
+              update: (context) => context.state,
+              buildViewNode: (context) => {
+                const event = context.start?.event ?? context.matches?.[0]?.event
+                const data = event?.data
+                if (event === undefined || typeof data?.provider !== 'string'
+                  || typeof data.model !== 'string') return null
+                const location = context.start?.location
+                  ?? context.matches?.[0]?.location
+                  ?? { kind: 'unresolved' }
+                return {
+                  key: context.key,
+                  kind: COMPACTION_KIND,
+                  id: context.id,
+                  target: 'chat',
+                  anchorSeq: event.seq,
+                  location,
+                  visibility: 'visible',
+                  data: {
+                    provider: data.provider,
+                    model: data.model,
+                    manual: data.manual === true,
+                    observed: data.observed === true,
+                    ...(typeof data.reasoningEffort === 'string' ? { reasoningEffort: data.reasoningEffort } : {}),
+                    ...(typeof data.trigger === 'string' ? { trigger: data.trigger } : {}),
+                    ...(typeof data.verdict === 'string' ? { verdict: data.verdict } : {}),
+                    ...(typeof data.note === 'string' ? { note: data.note } : {}),
+                    ...(typeof data.error === 'string' ? { error: data.error } : {}),
+                  },
+                }
+              },
+            }), `${NS}: compaction route rows`)
+          } catch (error) {
+            // A harness that does not expose this seat keeps the rest working.
+            ctx.logger?.warn?.(`${NS}: compaction route rows unavailable (${error instanceof Error ? error.message : String(error)})`)
+          }
+        })
       },
     }
   },

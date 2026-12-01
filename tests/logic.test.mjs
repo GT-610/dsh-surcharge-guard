@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import {
   normalizeRule, normalizeConfig, ruleFor, balanceCuts, selectRange, retentionBudget, foldFloor,
   estimateToolsTokens, usageTokens, observedRatio, blendRatio, calibratedPressure, attemptPolicy,
-  CALIBRATION,
+  CALIBRATION, compactionVerdict,
 } from '../logic.js'
 
 test('normalizeRule rejects unusable entries', () => {
@@ -349,4 +349,25 @@ test('the hard line defaults on and honours an explicit opt-out', () => {
   // Only an explicit false disables it; an unusable value keeps the safe default.
   assert.equal(normalizeConfig({ enforceLine: 'yes' }).enforceLine, true)
   assert.equal(normalizeConfig({ enforceLine: { get: () => false } }).enforceLine, false)
+})
+
+test('compactionVerdict compares the dispatched route and effort with the rule', () => {
+  const expected = { provider: 'p', model: 'm', reasoningEffort: 'high' }
+  const call = (overrides = {}) => ({
+    expected, provider: 'p', model: 'm', reasoningEffort: 'high', observed: true, ...overrides,
+  })
+  assert.equal(compactionVerdict(call()), 'match')
+  // A route that never received the rewrite is a mismatch, even if settings say otherwise.
+  assert.equal(compactionVerdict(call({ provider: 'q' })), 'route')
+  assert.equal(compactionVerdict(call({ reasoningEffort: 'low' })), 'effort')
+  // An unobserved call cannot claim an effort, but the recorded route still counts.
+  assert.equal(compactionVerdict(call({ observed: false })), 'unobserved')
+  assert.equal(compactionVerdict(call({ observed: false, provider: 'q' })), 'route')
+  // No rule target: nothing to compare against.
+  assert.equal(compactionVerdict(call({ expected: undefined })), 'none')
+  // Without a rule effort, leaving the request on the route default matches...
+  const defaulted = { provider: 'p', model: 'm' }
+  assert.equal(compactionVerdict(call({ expected: defaulted, reasoningEffort: undefined })), 'match')
+  // ...while another layer imposing one does not.
+  assert.equal(compactionVerdict(call({ expected: defaulted, reasoningEffort: 'low' })), 'extra')
 })

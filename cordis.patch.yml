@@ -14,3 +14,4 @@
         safetyMarginTokens: 20000
         retainRatio: 0.16
         maxAttempts: 2
+        showSummaryRoute: true

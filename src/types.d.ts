@@ -49,6 +49,35 @@ interface GuardConfig {
   retainRatio: number
   maxAttempts: number
   enforceLine: boolean
+  /** Append one log-only record per compaction for the transcript row. */
+  showSummaryRoute: boolean
+}
+
+/** One compaction summary call seen at the `llm/stream` waterfall. */
+interface CompactionCall {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
+/** Why the guard itself started a fold, when it did. */
+type GuardFoldTrigger = 'guard-soft' | 'guard-line'
+
+/**
+ * One compaction transaction, from its durable start to its end.
+ *
+ * `expected` is the rule target captured while the transaction starts; it is
+ * absent when no rule pinned a summary route. `note` carries what the reroute
+ * listener did with the call, so a mismatch can name its cause.
+ */
+interface CompactionTransaction {
+  compactionId?: string
+  manual: boolean
+  trigger?: GuardFoldTrigger
+  expected?: SummaryTarget
+  calls: CompactionCall[]
+  note?: 'routed' | 'frozen' | 'foreign' | 'target'
+  summary?: { provider: string, model: string }
 }
 
 /** One priced surface node, as `tokenMeter.measure()` reports. */
@@ -280,6 +309,9 @@ interface ClientModule {
 /** Client context: slots and locale services, plus optional services. */
 interface ClientContext {
   effect(run: () => unknown, label?: string): unknown
+  /** Optional-service injection: the callback runs only when every name resolves. */
+  inject?(names: string[], run: (value: any) => void): unknown
+  logger?: { warn(message: string): void }
   locale: {
     register(namespace: string, dictionaries: Record<string, Record<string, string>>): unknown
     bind(namespace: string): (key: string) => string
@@ -321,6 +353,7 @@ interface ClientConfigDocument {
   safetyMarginTokens?: number
   retainRatio?: number
   maxAttempts?: number
+  showSummaryRoute?: boolean
   rules?: ClientRule[]
   [key: string]: unknown
 }
@@ -336,10 +369,10 @@ interface ClientRule {
 }
 
 /** Top-level config fields the settings page writes through `mutate`. */
-type WritableField = 'enabled' | 'enforceLine' | 'safetyMarginTokens' | 'retainRatio' | 'maxAttempts' | 'rules'
+type WritableField = 'enabled' | 'enforceLine' | 'safetyMarginTokens' | 'retainRatio' | 'maxAttempts' | 'showSummaryRoute' | 'rules'
 
 /** The value shape one writable field takes, so a write cannot mismatch its field. */
-type WritableValue<F> = F extends 'enabled' | 'enforceLine' ? boolean
+type WritableValue<F> = F extends 'enabled' | 'enforceLine' | 'showSummaryRoute' ? boolean
   : F extends 'rules' ? ClientRule[]
   : number
 
@@ -441,9 +474,26 @@ interface SummaryModelSelectProps {
   onChange: (selection: string) => void
 }
 
+/** Props for one compaction-route transcript row. */
+interface CompactionRowProps {
+  t: (key: string) => string
+  node: { data?: { [key: string]: unknown } } | undefined
+}
+
 /** Props for the whole settings panel. */
 interface PanelProps {
   t: (key: string) => string
   ctx: ClientContext
   form: { state: FormSnapshot, mutate: FormStore['mutate'] } | undefined
+}
+
+/** Node globals and builtins the Host half uses without `@types/node`. */
+declare const process: { env?: Record<string, string | undefined> }
+
+declare module 'node:module' {
+  export function createRequire(path: string): { resolve(id: string): string }
+}
+
+declare module 'node:url' {
+  export function pathToFileURL(path: string): { href: string }
 }

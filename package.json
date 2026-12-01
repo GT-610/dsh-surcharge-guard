@@ -50,9 +50,11 @@
     "check": "tsc -p tsconfig.json && node scripts/build.mjs && node --check index.js && node --check logic.js && node --check client.js && node scripts/check-locale.mjs && node --test \"tests/*.test.mjs\""
   },
   "peerDependencies": {
+    "@deepseek-ai/dsh-session": ">=0.2.2-rc.1",
     "@deepseek-ai/schemastery": "^3.18.4 || >=3.18.5-alpha.1 <4.0.0"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
     "@deepseek-ai/schemastery": "3.18.4",
     "@types/react": "^18.3.32",
     "react": "18.3.1",

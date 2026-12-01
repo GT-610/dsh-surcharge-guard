@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, Config } from '../index.js'
+import { apply, Config, setCompactionRecordWriter } from '../index.js'
 import { normalizeConfig } from '../logic.js'
 
 const route = { provider: 'p', model: 'guarded' }
@@ -18,12 +18,17 @@ const user = tokens => ({ role: 'user', tokens })
 const NODE_TOKENS = 40000
 
 function fixture({ config = options, total = 900, previous, available = true, shrink = [400], error, root = false,
-  backend, isolated, llm, prices = {}, checkpoints = [], measure, pruner } = {}) {
+  backend, isolated, llm, prices = {}, checkpoints = [], measure, pruner, events = false } = {}) {
   let hook
   let streamHook
+  let eventHook
+  let seq = 0
   let pressure = total
   const calls = { estimates: [], measures: [], compacts: [], warnings: [], logs: [], services: [], next: 0,
-    isolated: [], provided: [], released: [] }
+    isolated: [], provided: [], released: [], records: [] }
+  setCompactionRecordWriter((owner, type, data) => {
+    calls.records.push({ session: owner, type, data })
+  })
   const session = {
     id: 'session-test',
     // `replaceGeneration` advances whenever any middleware replaces the
@@ -35,11 +40,24 @@ function fixture({ config = options, total = 900, previous, available = true, sh
       : { seq, type: seq === 0 ? 'system/message' : 'user/message' }),
   }
   const agent = { session }
+  /** Publish one synthetic session event through the registered listener. */
+  function raise(type, data = {}) {
+    seq += 1
+    const event = { seq, type, data }
+    eventHook?.(session, event)
+    return event
+  }
   const compaction = backend ?? {
     compactRegion(start, end, owner, signal) {
       calls.compacts.push({ start, end, owner, signal })
       if (error) throw error
       pressure = shrink[calls.compacts.length - 1] ?? pressure
+      if (events) {
+        const compactionId = `fold-${calls.compacts.length}`
+        raise('compaction/start', { compactionId, turn: 1 })
+        raise('compaction/summary', { compactionId, provider: route.provider, model: route.model })
+        raise('compaction/end', { compactionId, turn: 1 })
+      }
       return { shadowedSeqs: [start] }
     },
   }
@@ -107,6 +125,12 @@ function fixture({ config = options, total = 900, previous, available = true, sh
         assert.equal(opts, undefined)
         return
       }
+      if (name === 'session/event') {
+        assert.equal(opts, undefined)
+        assert.equal(eventHook, undefined)
+        eventHook = handler
+        return
+      }
       if (name === 'agent/pre-step') {
         assert.deepEqual(opts, { prepend: true })
         assert.equal(hook, undefined)
@@ -151,7 +175,7 @@ function fixture({ config = options, total = 900, previous, available = true, sh
     })
     return { result, dispatched }
   }
-  return { step, session, agent, calls, dispatch, setPressure: value => { pressure = value } }
+  return { step, session, agent, calls, dispatch, emitEvent: raise, setPressure: value => { pressure = value } }
 }
 
 test('first-step pressure includes the admitted messages and resolves the isolated backend', async () => {
@@ -509,12 +533,12 @@ test('reads the real schema defaults and inclusive retention boundaries', () => 
   for (const retainRatio of [0.01, 0.9]) {
     const config = normalizeConfig(Config({ retainRatio, maxAttempts: 0, safetyMarginTokens: 0, rules: null }))
     assert.deepEqual(config, {
-      enabled: true, retainRatio, maxAttempts: 0, safetyMarginTokens: 0, rules: [], enforceLine: true,
+      enabled: true, retainRatio, maxAttempts: 0, safetyMarginTokens: 0, rules: [], enforceLine: true, showSummaryRoute: true,
     })
   }
   const defaults = normalizeConfig(Config({}))
   assert.deepEqual(defaults, {
-    enabled: true, rules: [], retainRatio: 0.16, maxAttempts: 2, safetyMarginTokens: 20000, enforceLine: true,
+    enabled: true, rules: [], retainRatio: 0.16, maxAttempts: 2, safetyMarginTokens: 20000, enforceLine: true, showSummaryRoute: true,
   })
 })
 
@@ -1052,4 +1076,134 @@ test('a missing session or header leaves the summary on its route', async () => 
     probe.dispatch(request)
     assert.deepEqual(request, { ...compactionRequest(), sessionId: 'unknown-session' })
   }
+})
+
+// ---- transcript rows for the route each compaction actually used ---------------
+
+test('records a rerouted manual compaction with its effort and verdict', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c1', sourceCommandId: 'cmd-1', turn: 1 })
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/summary', { compactionId: 'c1', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c1', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(probe.calls.records.length, 1)
+  assert.deepEqual(probe.calls.records[0], {
+    session: probe.session,
+    type: 'plugin:dsh-surcharge-guard/compaction',
+    data: {
+      provider: summaryTarget.provider,
+      model: summaryTarget.model,
+      manual: true,
+      trigger: 'manual',
+      verdict: 'match',
+      observed: true,
+      reasoningEffort: 'high',
+      compactionId: 'c1',
+      expected: routed('high'),
+      note: 'routed',
+    },
+  })
+})
+
+test('records an unconfigured compaction as just the route that ran', async () => {
+  const probe = fixture({ previous: { config: route } })
+  probe.emitEvent('compaction/start', { compactionId: 'c2', turn: 1 })
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/summary', { compactionId: 'c2', provider: route.provider, model: route.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c2', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.deepEqual(probe.calls.records[0].data, {
+    provider: route.provider,
+    model: route.model,
+    manual: false,
+    trigger: 'auto',
+    verdict: 'none',
+    observed: true,
+    compactionId: 'c2',
+  })
+})
+
+test('names the cause when another component owned the summary route', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c3', turn: 1 })
+  const request = { ...compactionRequest(), provider: 'q', model: 'elsewhere' }
+  probe.dispatch(request)
+  probe.emitEvent('compaction/summary', { compactionId: 'c3', provider: 'q', model: 'elsewhere' })
+  probe.emitEvent('compaction/end', { compactionId: 'c3', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(probe.calls.records[0].data.verdict, 'route')
+  assert.equal(probe.calls.records[0].data.note, 'foreign')
+})
+
+test('reports a frozen request as the cause of a route mismatch', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c4', turn: 1 })
+  probe.dispatch(Object.freeze(compactionRequest()))
+  probe.emitEvent('compaction/summary', { compactionId: 'c4', provider: route.provider, model: route.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c4', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.verdict, 'route')
+  assert.equal(data.note, 'frozen')
+  assert.equal(data.reasoningEffort, undefined)
+})
+
+test('a failed summary keeps the attempted route and its error', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('low') }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c5', turn: 1 })
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/end', { compactionId: 'c5', turn: 1, error: 'summarization truncated at the token cap (incomplete checkpoint)' })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.provider, summaryTarget.provider)
+  assert.equal(data.model, summaryTarget.model)
+  assert.equal(data.reasoningEffort, 'low')
+  assert.equal(data.verdict, 'match')
+  assert.equal(data.error, 'summarization truncated at the token cap (incomplete checkpoint)')
+})
+
+test('a guard-soft fold names itself as the trigger', async () => {
+  const probe = fixture({
+    events: true,
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000 }] },
+  })
+  await probe.step()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(probe.calls.records.length, 1)
+  assert.equal(probe.calls.records[0].data.trigger, 'guard-soft')
+  assert.equal(probe.calls.records[0].data.provider, route.provider)
+})
+
+test('turning the transcript row off records nothing', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, showSummaryRoute: false, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c6', turn: 1 })
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/summary', { compactionId: 'c6', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c6', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(probe.calls.records.length, 0)
 })
