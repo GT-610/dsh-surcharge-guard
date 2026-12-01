@@ -17,16 +17,6 @@ const COMPACTION_RECORD = 'plugin:dsh-surcharge-guard/compaction'
  */
 let appendRecordWriter
 
-/**
- * Install the plugin-record writer.
- *
- * Exported for tests that run without the installed `@deepseek-ai/dsh-session`
- * package: production leaves it undefined and resolves the package lazily.
- */
-export function setCompactionRecordWriter(writer) {
-  appendRecordWriter = writer
-}
-
 /** Append one compaction record; a failure is reported, never fatal to the step. */
 async function appendCompactionRecord(ctx, session, data) {
   try {
@@ -151,22 +141,56 @@ function configuredSummaryTarget(config, session) {
   }
 }
 
+/** The route an outgoing request currently carries. */
+function callRouteOf(options) {
+  return {
+    provider: options.provider,
+    model: options.model,
+    ...(typeof options.reasoningEffort === 'string' && options.reasoningEffort !== ''
+      ? { reasoningEffort: options.reasoningEffort }
+      : {}),
+  }
+}
+
+/** Whether two call routes name the same provider, model, and effort. */
+function sameCallRoute(a, b) {
+  return a.provider === b.provider && a.model === b.model && a.reasoningEffort === b.reasoningEffort
+}
+
 /**
  * Pick the call a finished compaction's route came from.
  *
  * A retry may issue more than one summary call; the durable event names the
- * last route that produced a checkpoint, so prefer the call that agrees with
- * it. Without a summary event (a failed attempt) the last call still names the
- * route that was attempted.
+ * route that produced the checkpoint, so only a call carrying that same route
+ * can explain its effort. Falling back to a different route's call would pair
+ * one route with another's effort, so an unmatched durable route is treated as
+ * unobserved. Without a summary event (a failed attempt) the last call still
+ * names the route that was attempted.
  */
 function pickCompactionCall(calls, summary) {
-  if (summary !== undefined) {
-    for (let index = calls.length - 1; index >= 0; index -= 1) {
-      const call = calls[index]
-      if (call.provider === summary.provider && call.model === summary.model) return call
-    }
+  if (summary === undefined) return calls[calls.length - 1]
+  for (let index = calls.length - 1; index >= 0; index -= 1) {
+    const call = calls[index]
+    if (call.provider === summary.provider && call.model === summary.model) return call
   }
-  return calls[calls.length - 1]
+  return undefined
+}
+
+/**
+ * What the reroute listener did to the request that just passed through it.
+ *
+ * A later listener can still rewrite the route, so the note is only kept when
+ * the final request is still the one this listener produced (or left alone).
+ */
+function noteForCall(intervention, options) {
+  if (intervention === undefined) return undefined
+  const current = callRouteOf(options)
+  if (intervention.note === 'routed') {
+    return intervention.after !== undefined && sameCallRoute(current, intervention.after)
+      ? 'routed'
+      : undefined
+  }
+  return sameCallRoute(current, intervention.before) ? intervention.note : undefined
 }
 
 /** Capture the route a compaction request actually carried at the waterfall end. */
@@ -176,38 +200,24 @@ function observeCompactionCall(transactions, options) {
   if (transaction === undefined) return
   if (typeof options.provider !== 'string' || typeof options.model !== 'string'
     || options.provider === '' || options.model === '') return
-  const effort = typeof options.reasoningEffort === 'string' && options.reasoningEffort !== ''
-    ? options.reasoningEffort
-    : undefined
+  const note = noteForCall(transaction.intervention, options)
   transaction.calls.push({
-    provider: options.provider,
-    model: options.model,
-    ...(effort === undefined ? {} : { reasoningEffort: effort }),
+    ...callRouteOf(options),
+    ...(note === undefined ? {} : { note }),
   })
+  // A note belongs to exactly one request; a later call cannot inherit it.
+  transaction.intervention = undefined
 }
 
-/** How much a reroute note explains; a later, weaker observation must not replace it. */
-const REROUTE_NOTE_RANK = {
-  target: 0,
-  routed: 1,
-  foreign: 2,
-  frozen: 3,
-}
-
-/** Note what the reroute listener did with this transaction's call. */
-function noteReroute(
+/** Hand the reroute listener's observation to the next call it sees. */
+function setIntervention(
   transactions,
   sessionId,
-  note,
+  intervention,
 ) {
   if (sessionId === undefined) return
   const transaction = transactions.get(String(sessionId))
-  if (transaction === undefined) return
-  // A retry may present the already-rewritten route as "at target"; keep the
-  // stronger fact that this transaction was rerouted, frozen, or foreign.
-  if (transaction.note === undefined || REROUTE_NOTE_RANK[note] > REROUTE_NOTE_RANK[transaction.note]) {
-    transaction.note = note
-  }
+  if (transaction !== undefined) transaction.intervention = intervention
 }
 
 /**
@@ -228,6 +238,7 @@ function trackCompactionEvent(
   transactions,
   guardTriggers,
   activeRoutes,
+  writeRecord,
 ) {
   if (session === undefined || event === undefined) return
   const key = String((session ).id ?? '')
@@ -313,12 +324,22 @@ function trackCompactionEvent(
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(transaction.compactionId === undefined ? {} : { compactionId: transaction.compactionId }),
     ...(transaction.expected === undefined ? {} : { expected: transaction.expected }),
-    ...(transaction.note === undefined ? {} : { note: transaction.note }),
+    ...(call?.note === undefined ? {} : { note: call.note }),
     ...(error === undefined ? {} : { error }),
   }
   // Appending inside this dispatch is a reentrant write; the record lands once
   // the publication boundary closes.
-  queueMicrotask(() => { void appendCompactionRecord(ctx, session, payload) })
+  queueMicrotask(() => {
+    if (writeRecord === undefined) {
+      void appendCompactionRecord(ctx, session, payload)
+      return
+    }
+    try {
+      writeRecord(session, COMPACTION_RECORD, payload)
+    } catch (error) {
+      ctx.logger.warn(`surcharge guard: could not record the compaction route (${error instanceof Error ? error.message : String(error)})`)
+    }
+  })
 }
 
 /**
@@ -588,7 +609,7 @@ async function enforce(ctx, config, event, messages, attempts, calibrations, dis
         const range = selectRange(session, measure().nodes, 0, floor)
         if (range !== undefined) {
           const before = projected
-          const result = await foldedByGuard('guard-line', () => rule.summaryTarget === undefined
+          await foldedByGuard('guard-line', () => rule.summaryTarget === undefined
             ? compaction.compactRegion(range.start, range.end, agent, signal)
             : compactWithSummaryTarget(ctx, compaction, rule, range, agent, signal, bound, activeRoutes))
           if (signal.aborted) return
@@ -726,6 +747,10 @@ async function enforce(ctx, config, event, messages, attempts, calibrations, dis
  */
 function routeCompaction(ctx, config, options, warned, activeRoutes, transactions) {
   if (options.purpose !== 'compaction' || options.sessionId === undefined) return
+  // A note describes one request only; a stale one from an earlier attempt
+  // must not attach itself to this call if the listener returns early.
+  const transaction = transactions.get(String(options.sessionId))
+  if (transaction !== undefined) transaction.intervention = undefined
   // This request belongs to a guard transaction that already carries its own
   // route; the session header may still name an older chat model.
   if (activeRoutes.has(String(options.sessionId))) return
@@ -742,20 +767,18 @@ function routeCompaction(ctx, config, options, warned, activeRoutes, transaction
   if (routed === undefined || routed.provider === '' || routed.model === '') return
   const target = ruleFor(config, routed)?.summaryTarget
   if (target === undefined) return
+  const before = callRouteOf(options)
   const onRouted = options.provider === routed.provider && options.model === routed.model
   const onTarget = options.provider === target.provider && options.model === target.model
   if (!onRouted && !onTarget) {
-    noteReroute(transactions, options.sessionId, 'foreign')
+    setIntervention(transactions, options.sessionId, { note: 'foreign', before })
     return
   }
   const effort = target.reasoningEffort
   const routeChanged = !onTarget
-  if (!routeChanged && (effort === undefined || options.reasoningEffort === effort)) {
-    noteReroute(transactions, options.sessionId, 'target')
-    return
-  }
+  if (!routeChanged && (effort === undefined || options.reasoningEffort === effort)) return
   if (Object.isFrozen(options)) {
-    noteReroute(transactions, options.sessionId, 'frozen')
+    setIntervention(transactions, options.sessionId, { note: 'frozen', before })
     const key = `${target.provider}\u0000${target.model}`
     if (!warned.has(key)) {
       warned.add(key)
@@ -764,12 +787,12 @@ function routeCompaction(ctx, config, options, warned, activeRoutes, transaction
     }
     return
   }
-  noteReroute(transactions, options.sessionId, routeChanged ? 'routed' : 'target')
   const from = `${options.provider}/${options.model}`
   options.provider = target.provider
   options.model = target.model
   if (effort !== undefined) options.reasoningEffort = effort
   if (routeChanged) {
+    setIntervention(transactions, options.sessionId, { note: 'routed', before, after: callRouteOf(options) })
     ctx.logger.info(`surcharge guard: routed a compaction summary from ${from} to ${target.provider}/${target.model}`)
   }
 }
@@ -802,7 +825,7 @@ export const Config = z.object({
 
 export const inject = ['tokenMeter']
 
-export function apply(ctx, rawConfig) {
+export function apply(ctx, rawConfig, hooks = {}) {
   // Per-session attempt state and per-route token calibration; both are keyed
   // weakly so a finished session is collected with its guard state. The
   // dispatch-time gate has no session object, only its id.
@@ -819,7 +842,7 @@ export function apply(ctx, rawConfig) {
   const guardTriggers = new Map()
 
   ctx.on('session/event', (session, event) => {
-    trackCompactionEvent(ctx, rawConfig, session, event, compactions, guardTriggers, activeRoutes)
+    trackCompactionEvent(ctx, rawConfig, session, event, compactions, guardTriggers, activeRoutes, hooks.record)
   })
 
   ctx.on('agent/pre-step', async (event, next) => {

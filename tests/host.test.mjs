@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { apply, Config, setCompactionRecordWriter } from '../index.js'
+import { apply, Config } from '../index.js'
 import { normalizeConfig } from '../logic.js'
 
 const route = { provider: 'p', model: 'guarded' }
@@ -26,9 +26,6 @@ function fixture({ config = options, total = 900, previous, available = true, sh
   let pressure = total
   const calls = { estimates: [], measures: [], compacts: [], warnings: [], logs: [], services: [], next: 0,
     isolated: [], provided: [], released: [], records: [] }
-  setCompactionRecordWriter((owner, type, data) => {
-    calls.records.push({ session: owner, type, data })
-  })
   const session = {
     id: 'session-test',
     // `replaceGeneration` advances whenever any middleware replaces the
@@ -156,7 +153,9 @@ function fixture({ config = options, total = 900, previous, available = true, sh
     },
     logger: { info: text => calls.logs.push(text), warn: text => calls.warnings.push(text) },
   }
-  apply(ctx, config)
+  apply(ctx, config, {
+    record: (owner, type, data) => { calls.records.push({ session: owner, type, data }) },
+  })
   async function step({ turn = 1, signal = new AbortController().signal, modelSelection = route, claimed = [],
     decision = { kind: 'enter', messages: claimed }, beforeDecision } = {}) {
     const result = await hook({ agent, messages: claimed, modelSelection, turn, step: calls.next + 1, signal }, async () => {
@@ -167,9 +166,11 @@ function fixture({ config = options, total = 900, previous, available = true, sh
     assert.equal(result, decision)
   }
   /** Fire the dispatch gate as if the llm service were about to stream. */
-  function dispatch(options) {
+  function dispatch(options, nextAction) {
     let dispatched = false
     const result = streamHook(options, () => {
+      // A later listener may put its own route on the same request object.
+      nextAction?.(options)
       dispatched = true
       return 'stream'
     })
@@ -1206,4 +1207,82 @@ test('turning the transcript row off records nothing', async () => {
   await new Promise(resolve => setImmediate(resolve))
 
   assert.equal(probe.calls.records.length, 0)
+})
+
+
+test('a foreign first attempt does not taint a later routed success', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c7', turn: 1 })
+  probe.dispatch({ ...compactionRequest(), provider: 'q', model: 'elsewhere' })
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/summary', { compactionId: 'c7', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c7', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.verdict, 'match')
+  assert.equal(data.note, 'routed')
+  assert.equal(data.reasoningEffort, 'high')
+})
+
+test('a retry already at the target does not inherit the earlier note', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c8', turn: 1 })
+  probe.dispatch(compactionRequest())
+  probe.dispatch({ ...compactionRequest(), provider: summaryTarget.provider, model: summaryTarget.model, reasoningEffort: 'high' })
+  probe.emitEvent('compaction/summary', { compactionId: 'c8', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c8', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.verdict, 'match')
+  assert.equal(data.note, undefined)
+  assert.equal(data.reasoningEffort, 'high')
+})
+
+test('a summary route no observed call carried leaves the effort unknown', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c9', turn: 1 })
+  probe.dispatch(compactionRequest())
+  // A remote summarizer can report a route the waterfall never saw.
+  probe.emitEvent('compaction/summary', { compactionId: 'c9', provider: 'remote', model: 'elsewhere' })
+  probe.emitEvent('compaction/end', { compactionId: 'c9', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.provider, 'remote')
+  assert.equal(data.model, 'elsewhere')
+  assert.equal(data.observed, false)
+  assert.equal(data.reasoningEffort, undefined)
+  assert.equal(data.note, undefined)
+  assert.equal(data.verdict, 'route')
+})
+
+test('a later listener overriding the route suppresses the routed note', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c10', turn: 1 })
+  probe.dispatch(compactionRequest(), options => {
+    options.provider = 'q'
+    options.model = 'elsewhere'
+    delete options.reasoningEffort
+  })
+  probe.emitEvent('compaction/summary', { compactionId: 'c10', provider: 'q', model: 'elsewhere' })
+  probe.emitEvent('compaction/end', { compactionId: 'c10', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.verdict, 'route')
+  assert.equal(data.note, undefined)
 })

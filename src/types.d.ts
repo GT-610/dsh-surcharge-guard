@@ -53,11 +53,29 @@ interface GuardConfig {
   showSummaryRoute: boolean
 }
 
-/** One compaction summary call seen at the `llm/stream` waterfall. */
-interface CompactionCall {
+/** A request route plus the effort it carried, for note attribution. */
+interface CompactionCallRoute {
   provider: string
   model: string
   reasoningEffort?: string
+}
+
+/** What the reroute listener did to one summary request. */
+type CompactionRouteNote = 'routed' | 'frozen' | 'foreign'
+
+/** One compaction summary call seen at the `llm/stream` waterfall. */
+interface CompactionCall extends CompactionCallRoute {
+  /** What happened to this exact request; a retry carries its own note. */
+  note?: CompactionRouteNote
+}
+
+/** What the reroute listener did with the request it last saw. */
+interface CompactionIntervention {
+  note: CompactionRouteNote
+  /** Route the request carried when the listener saw it. */
+  before: CompactionCallRoute
+  /** Route the listener set; present only for `routed`. */
+  after?: CompactionCallRoute
 }
 
 /** Why the guard itself started a fold, when it did. */
@@ -67,8 +85,9 @@ type GuardFoldTrigger = 'guard-soft' | 'guard-line'
  * One compaction transaction, from its durable start to its end.
  *
  * `expected` is the rule target captured while the transaction starts; it is
- * absent when no rule pinned a summary route. `note` carries what the reroute
- * listener did with the call, so a mismatch can name its cause.
+ * absent when no rule pinned a summary route. `intervention` is the reroute
+ * listener's verdict on the in-flight request, consumed by the next observed
+ * call so a retry cannot inherit an earlier attempt's cause.
  */
 interface CompactionTransaction {
   compactionId?: string
@@ -76,7 +95,7 @@ interface CompactionTransaction {
   trigger?: GuardFoldTrigger
   expected?: SummaryTarget
   calls: CompactionCall[]
-  note?: 'routed' | 'frozen' | 'foreign' | 'target'
+  intervention?: CompactionIntervention
   summary?: { provider: string, model: string }
 }
 
@@ -485,6 +504,16 @@ interface PanelProps {
   t: (key: string) => string
   ctx: ClientContext
   form: { state: FormSnapshot, mutate: FormStore['mutate'] } | undefined
+}
+
+/**
+ * Optional dependencies for the Host half.
+ *
+ * `record` overrides the plugin-record writer; production omits it and resolves
+ * `appendPluginRecord` from the running Host's session package.
+ */
+interface ApplyHooks {
+  record?: (session: unknown, type: string, data: unknown) => unknown
 }
 
 /** Node globals and builtins the Host half uses without `@types/node`. */
