@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Tighten the compaction route row after review. Notes are now attached to the
+  observed call they describe, so a retry cannot inherit an earlier attempt's
+  `foreign`/`frozen` cause and a downstream rewrite suppresses a `routed` note;
+  a durable summary route that no observed call carried is reported as
+  unobserved instead of borrowing another route's effort. Drop the redundant
+  `manual` and unused `compactionId` payload fields, render the rule target
+  beside a mismatch so `expected` is not dead data, and resolve the rule once
+  from the header copied at `compaction/start`. The payload builder lives in
+  `logic.ts`, the test-only writer export is gone (an optional `apply` hook
+  replaces it), and the installed suite merges its duplicate record test and
+  polls for the record instead of sleeping.
 - Show what each compaction actually used. With **Show the summary route under each compaction**
   on (the default), the guard appends one log-only `plugin:dsh-surcharge-guard/compaction` record
   per finished compaction and the Client draws a line under its marker with the requested summary
