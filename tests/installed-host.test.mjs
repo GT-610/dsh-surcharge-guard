@@ -438,7 +438,6 @@ test('installed DSH: a compaction the guard did not start leaves a route-and-eff
       [data.provider, data.model, data.reasoningEffort],
       [target.provider, target.model, target.reasoningEffort],
     )
-    assert.equal(data.manual, false)
     assert.equal(data.trigger, 'auto')
     assert.equal(data.note, 'routed')
     assert.equal(data.verdict, 'match')

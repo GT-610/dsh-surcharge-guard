@@ -1099,12 +1099,10 @@ test('records a rerouted manual compaction with its effort and verdict', async (
     data: {
       provider: summaryTarget.provider,
       model: summaryTarget.model,
-      manual: true,
       trigger: 'manual',
       verdict: 'match',
       observed: true,
       reasoningEffort: 'high',
-      compactionId: 'c1',
       expected: routed('high'),
       note: 'routed',
     },
@@ -1122,11 +1120,9 @@ test('records an unconfigured compaction as just the route that ran', async () =
   assert.deepEqual(probe.calls.records[0].data, {
     provider: route.provider,
     model: route.model,
-    manual: false,
     trigger: 'auto',
     verdict: 'none',
     observed: true,
-    compactionId: 'c2',
   })
 })
 

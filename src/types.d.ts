@@ -81,6 +81,9 @@ interface CompactionIntervention {
 /** Why the guard itself started a fold, when it did. */
 type GuardFoldTrigger = 'guard-soft' | 'guard-line'
 
+/** What started one compaction transaction, as far as the guard can tell. */
+type CompactionTrigger = GuardFoldTrigger | 'manual' | 'auto'
+
 /**
  * One compaction transaction, from its durable start to its end.
  *
@@ -91,8 +94,7 @@ type GuardFoldTrigger = 'guard-soft' | 'guard-line'
  */
 interface CompactionTransaction {
   compactionId?: string
-  manual: boolean
-  trigger?: GuardFoldTrigger
+  trigger: CompactionTrigger
   expected?: SummaryTarget
   calls: CompactionCall[]
   intervention?: CompactionIntervention
@@ -517,7 +519,7 @@ interface ApplyHooks {
 }
 
 /** Node globals and builtins the Host half uses without `@types/node`. */
-declare const process: { env?: Record<string, string | undefined> }
+declare const process: { env: Record<string, string | undefined> }
 
 declare module 'node:module' {
   export function createRequire(path: string): { resolve(id: string): string }

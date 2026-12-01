@@ -532,7 +532,8 @@ test('survives a stored null summary target instead of crashing the panel', asyn
 // ---- transcript row for the route each compaction actually used ---------------
 
 const compactionData = overrides => ({
-  provider: 'cheap', model: 'luna', reasoningEffort: 'high', manual: true,
+  provider: 'cheap', model: 'luna', reasoningEffort: 'high',
+  expected: { provider: 'cheap', model: 'luna', reasoningEffort: 'high' },
   trigger: 'manual', verdict: 'match', observed: true, note: 'routed', ...overrides,
 })
 
@@ -557,15 +558,21 @@ test('renders the requested model, effort and trigger for a matching rule', asyn
   assert.ok(row.text().includes(en.triggerManual))
   assert.ok(row.text().includes(en.verdictMatch))
   assert.ok(row.text().includes(en.noteRouted))
+  // A matching row does not need to restate the rule target.
+  assert.ok(!row.text().includes(en.ruleTarget))
 })
 
 test('marks a route or effort that did not follow the rule', async t => {
   const ui = await mount(t)
-  const foreign = await renderRow(ui, compactionData({ verdict: 'route', note: 'foreign' }))
+  const foreign = await renderRow(ui, compactionData({
+    provider: 'other', model: 'slow', verdict: 'route', note: 'foreign',
+  }))
   assert.ok(foreign.text().includes(en.verdictRoute))
   assert.ok(foreign.text().includes(en.noteForeign))
-  const effort = await renderRow(ui, compactionData({ verdict: 'effort', note: undefined }))
+  assert.ok(foreign.text().includes(`${en.ruleTarget} cheap/luna · high`))
+  const effort = await renderRow(ui, compactionData({ reasoningEffort: 'low', verdict: 'effort', note: undefined }))
   assert.ok(effort.text().includes(en.verdictEffort))
+  assert.ok(effort.text().includes(`${en.ruleTarget} cheap/luna · high`))
 })
 
 test('explains an unobserved effort and a failed compaction', async t => {
@@ -575,6 +582,7 @@ test('explains an unobserved effort and a failed compaction', async t => {
   }))
   assert.ok(hidden.text().includes(en.effortUnknown))
   assert.ok(hidden.text().includes(en.verdictUnobserved))
+  assert.ok(hidden.text().includes(`${en.ruleTarget} cheap/luna · high`))
   const failed = await renderRow(ui, compactionData({
     verdict: 'match', note: undefined, error: 'truncated at the token cap',
   }))
@@ -597,6 +605,7 @@ test('the node definition turns one compaction record into a visible row', async
   assert.equal(node.data.provider, 'cheap')
   assert.equal(node.data.reasoningEffort, 'high')
   assert.equal(node.data.observed, true)
+  assert.deepEqual(node.data.expected, { provider: 'cheap', model: 'luna', reasoningEffort: 'high' })
   // A malformed record (no provider) produces no row rather than a broken one.
   assert.equal(definition.buildViewNode({
     start: { event: { seq: 7, type: 'plugin:dsh-surcharge-guard/compaction', data: {} } },

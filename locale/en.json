@@ -83,5 +83,6 @@
   "noteFrozen": "request was frozen and could not be rewritten",
   "noteForeign": "another component set the route",
   "noteRouted": "rerouted to the rule",
+  "ruleTarget": "Rule",
   "compactionFailed": "compaction failed: {error}"
 }

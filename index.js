@@ -38,7 +38,7 @@ async function appendCompactionRecord(ctx, session, data) {
  */
 async function loadPluginRecordWriter() {
 
-  const anchor = typeof process === 'undefined' ? undefined : process.env?.DSH_INSTALL_DIR
+  const anchor = process.env.DSH_INSTALL_DIR
   if (anchor !== undefined && anchor !== '') {
     try {
       const { createRequire } = await import('node:module')
@@ -130,12 +130,19 @@ async function resolveSummaryEffort(ctx, rule, signal) {
   return withSummaryEffort(llm, effort)
 }
 
-/** The summary target that owns this session's compactions right now, if any. */
-function configuredSummaryTarget(config, session) {
+/**
+ * The route and rule target that own this session's compactions right now.
+ *
+ * Returns the committed chat route alongside the target, so the reroute
+ * listener and the transcript tracker cannot apply different rules to the
+ * same transaction by reading the header at different moments.
+ */
+function summaryTargetForSession(config, session) {
   try {
     const routed = (session ).requestHeader?.()?.config
     if (routed === undefined || routed.provider === '' || routed.model === '') return undefined
-    return ruleFor(config, routed)?.summaryTarget
+    const target = ruleFor(config, routed)?.summaryTarget
+    return target === undefined ? { routed } : { routed, target }
   } catch {
     return undefined
   }
@@ -258,13 +265,13 @@ function trackCompactionEvent(
     const data = event.data ?? {}
     // A guard transaction already chose its target, and after a model switch
     // the header still names the previous chat route, so its own choice wins.
-    const expected = activeRoutes.get(key) ?? configuredSummaryTarget(config, session)
+    const expected = activeRoutes.get(key) ?? summaryTargetForSession(config, session)?.target
     const trigger = guardTriggers.get(key)
+      ?? (data.sourceCommandId !== undefined ? 'manual' : 'auto')
     transactions.set(key, {
-      manual: data.sourceCommandId !== undefined,
       calls: [],
+      trigger,
       ...(typeof data.compactionId === 'string' ? { compactionId: data.compactionId } : {}),
-      ...(trigger === undefined ? {} : { trigger }),
       ...(expected === undefined ? {} : { expected }),
     })
     return
@@ -287,13 +294,14 @@ function trackCompactionEvent(
   transactions.delete(key)
   if (transaction.compactionId !== undefined && typeof event.data?.compactionId === 'string'
     && event.data.compactionId !== transaction.compactionId) return
+  // Re-read the switch so turning the row off mid-transaction still suppresses
+  // it; the rule target above is intentionally the one captured at start.
   let config
   try {
     config = normalizeConfig(rawConfig)
   } catch {
     return
   }
-  // The switch may have been turned off mid-transaction; the row is optional.
   if (!config.showSummaryRoute) return
   const call = pickCompactionCall(transaction.calls, transaction.summary)
   const provider = transaction.summary?.provider ?? call?.provider
@@ -317,12 +325,10 @@ function trackCompactionEvent(
   const payload = {
     provider,
     model,
-    manual: transaction.manual,
-    trigger: transaction.trigger ?? (transaction.manual ? 'manual' : 'auto'),
+    trigger: transaction.trigger,
     verdict,
     observed,
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-    ...(transaction.compactionId === undefined ? {} : { compactionId: transaction.compactionId }),
     ...(transaction.expected === undefined ? {} : { expected: transaction.expected }),
     ...(call?.note === undefined ? {} : { note: call.note }),
     ...(error === undefined ? {} : { error }),
@@ -763,10 +769,9 @@ function routeCompaction(ctx, config, options, warned, activeRoutes, transaction
     return
   }
   if (typeof session?.requestHeader !== 'function') return
-  const routed = session.requestHeader()?.config
-  if (routed === undefined || routed.provider === '' || routed.model === '') return
-  const target = ruleFor(config, routed)?.summaryTarget
-  if (target === undefined) return
+  const found = summaryTargetForSession(config, session)
+  if (found?.target === undefined) return
+  const { routed, target } = found
   const before = callRouteOf(options)
   const onRouted = options.provider === routed.provider && options.model === routed.model
   const onTarget = options.provider === target.provider && options.model === target.model

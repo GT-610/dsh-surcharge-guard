@@ -83,5 +83,6 @@
   "noteFrozen": "请求被冻结，未能改写",
   "noteForeign": "另一组件已指定路由",
   "noteRouted": "已按规则改道",
+  "ruleTarget": "规则",
   "compactionFailed": "压缩失败：{error}"
 }

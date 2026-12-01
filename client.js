@@ -86,7 +86,8 @@ window.__ModuleLoader__.load({
       "noteFrozen": "请求被冻结，未能改写",
       "noteForeign": "另一组件已指定路由",
       "noteRouted": "已按规则改道",
-      "compactionFailed": "压缩失败：{error}"
+      "compactionFailed": "压缩失败：{error}",
+      "ruleTarget": "规则"
     }
 
     const en = {
@@ -169,7 +170,8 @@ window.__ModuleLoader__.load({
       "noteFrozen": "request was frozen and could not be rewritten",
       "noteForeign": "another component set the route",
       "noteRouted": "rerouted to the rule",
-      "compactionFailed": "compaction failed: {error}"
+      "compactionFailed": "compaction failed: {error}",
+      "ruleTarget": "Rule"
     }
 
     const FAMILIES = [
@@ -495,6 +497,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Render the rule's expected summary route, when a record carries one.
+     *
+     * The record can predate a rule edit, so the string is validated rather
+     * than trusted; a missing effort means the route's own default.
+     */
+    function expectedRouteOf(t, value) {
+      if (value === null || typeof value !== 'object') return undefined
+      const route = value
+      if (typeof route.provider !== 'string' || typeof route.model !== 'string'
+        || route.provider === '' || route.model === '') return undefined
+      const effort = typeof route.reasoningEffort === 'string' && route.reasoningEffort !== ''
+        ? route.reasoningEffort
+        : t('effortModelDefault')
+      return `${route.provider}/${route.model} · ${effort}`
+    }
+
+    /**
      * One line under a compaction marker: the route and effort the summary
      * request actually carried, and whether they agreed with the rule.
      *
@@ -514,7 +533,7 @@ window.__ModuleLoader__.load({
           : t('effortModelDefault')
       const trigger = data.trigger === 'guard-soft' ? t('triggerGuardSoft')
         : data.trigger === 'guard-line' ? t('triggerGuardLine')
-          : data.manual === true || data.trigger === 'manual' ? t('triggerManual')
+          : data.trigger === 'manual' ? t('triggerManual')
             : t('triggerAuto')
       const error = typeof data.error === 'string' && data.error !== '' ? data.error : undefined
       const warning = error !== undefined
@@ -527,6 +546,9 @@ window.__ModuleLoader__.load({
         : data.verdict === 'match' ? t('verdictMatch')
           : data.verdict === 'unobserved' ? t('verdictUnobserved')
             : undefined
+      const mismatch = data.verdict === 'route' || data.verdict === 'effort'
+        || data.verdict === 'extra' || data.verdict === 'unobserved'
+      const rule = error === undefined && mismatch ? expectedRouteOf(t, data.expected) : undefined
       const note = data.note === 'frozen' ? t('noteFrozen')
         : data.note === 'foreign' ? t('noteForeign')
           : data.note === 'routed' ? t('noteRouted')
@@ -535,6 +557,7 @@ window.__ModuleLoader__.load({
         `${t('summaryBy')} ${data.provider}/${data.model} · ${t('requestedEffort')} ${effort} · ${trigger}`,
         warning === undefined ? null : h('span', { style: styles.noteWarning }, ` · ${warning}`),
         verdict === undefined ? null : ` · ${verdict}`,
+        rule === undefined ? null : ` · ${t('ruleTarget')} ${rule}`,
         note === undefined ? null : ` · ${note}`,
       )
     }
@@ -885,11 +908,11 @@ window.__ModuleLoader__.load({
                   data: {
                     provider: data.provider,
                     model: data.model,
-                    manual: data.manual === true,
                     observed: data.observed === true,
                     ...(typeof data.reasoningEffort === 'string' ? { reasoningEffort: data.reasoningEffort } : {}),
                     ...(typeof data.trigger === 'string' ? { trigger: data.trigger } : {}),
                     ...(typeof data.verdict === 'string' ? { verdict: data.verdict } : {}),
+                    ...(data.expected !== null && typeof data.expected === 'object' ? { expected: data.expected } : {}),
                     ...(typeof data.note === 'string' ? { note: data.note } : {}),
                     ...(typeof data.error === 'string' ? { error: data.error } : {}),
                   },
