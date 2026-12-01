@@ -317,10 +317,15 @@ function trackCompactionEvent(
     return
   }
   if (!config.showSummaryRoute) return
-  const expected = transaction.guardTarget
-    ?? (transaction.headerRoute === undefined
+  // A guard fold already chose the rule it runs under. If that rule has no
+  // target, the absence is the answer; falling back to the header would apply
+  // the previous chat model's rule to a fold started for the current one.
+  const guardFold = transaction.trigger === 'guard-soft' || transaction.trigger === 'guard-line'
+  const expected = guardFold
+    ? transaction.guardTarget
+    : transaction.headerRoute === undefined
       ? undefined
-      : ruleFor(config, transaction.headerRoute)?.summaryTarget)
+      : ruleFor(config, transaction.headerRoute)?.summaryTarget
   const call = pickCompactionCall(transaction.calls, transaction.summary)
   const provider = transaction.summary?.provider ?? call?.provider
   const model = transaction.summary?.model ?? call?.model
@@ -342,15 +347,14 @@ function trackCompactionEvent(
   // Appending inside this dispatch is a reentrant write; the record lands once
   // the publication boundary closes.
   queueMicrotask(() => {
-    if (writeRecord === undefined) {
-      void appendCompactionRecord(ctx, session, payload)
-      return
-    }
-    try {
-      writeRecord(session, COMPACTION_RECORD, payload)
-    } catch (error) {
-      ctx.logger.warn(`surcharge guard: could not record the compaction route (${error instanceof Error ? error.message : String(error)})`)
-    }
+    void (async () => {
+      try {
+        if (writeRecord === undefined) await appendCompactionRecord(ctx, session, payload)
+        else await writeRecord(session, COMPACTION_RECORD, payload)
+      } catch (error) {
+        ctx.logger.warn(`surcharge guard: could not record the compaction route (${error instanceof Error ? error.message : String(error)})`)
+      }
+    })()
   })
 }
 
@@ -903,7 +907,9 @@ export function apply(ctx: Context, rawConfig: any, hooks: ApplyHooks = {}) {
         if (rule !== undefined) {
           const ratio = dispatchRatios.get(`${String(options.sessionId)}\u0000${options.provider}\u0000${options.model}`)
           const estimated = boundaryTokens(ctx.tokenMeter, options, ratio)
-          if (estimated >= rule.surchargeAtTokens) {
+          // NaN is not below the line; only a finite, strictly lower estimate
+          // may pass, so a non-finite meter answer is blocked rather than sent.
+          if (!(estimated < rule.surchargeAtTokens)) {
             throw new SurchargeLineError(
               `surcharge guard (${rule.provider}/${rule.model}): the request is priced at ${estimated} prompt tokens, `
               + `at or above the ${rule.surchargeAtTokens}-token surcharge line; blocked before dispatch`,
@@ -916,7 +922,7 @@ export function apply(ctx: Context, rawConfig: any, hooks: ApplyHooks = {}) {
     // component is then the route the adapter actually receives, not the one
     // this listener saw first.
     const stream = next()
-    if (config.showSummaryRoute) observeCompactionCall(compactions, options)
+    observeCompactionCall(compactions, options)
     return stream
   }, { global: true, prepend: true })
 

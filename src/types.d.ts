@@ -87,8 +87,9 @@ type CompactionTrigger = GuardFoldTrigger | 'manual' | 'auto'
 /**
  * One compaction transaction, from its durable start to its end.
  *
- * `expected` is the rule target captured while the transaction starts; it is
- * absent when no rule pinned a summary route. `intervention` is the reroute
+ * A normal fold resolves the current rule from `headerRoute` when the record is
+ * written; a guard fold instead uses `guardTarget`, which stays absent when the
+ * rule that started it pinned no route. `intervention` is the reroute
  * listener's verdict on the in-flight request, consumed by the next observed
  * call so a retry cannot inherit an earlier attempt's cause.
  */

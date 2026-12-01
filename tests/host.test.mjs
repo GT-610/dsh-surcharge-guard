@@ -18,7 +18,7 @@ const user = tokens => ({ role: 'user', tokens })
 const NODE_TOKENS = 40000
 
 function fixture({ config = options, total = 900, previous, available = true, shrink = [400], error, root = false,
-  backend, isolated, llm, prices = {}, checkpoints = [], measure, pruner, events = false } = {}) {
+  backend, isolated, llm, prices = {}, checkpoints = [], measure, pruner, events = false, recordHook } = {}) {
   let hook
   let streamHook
   let eventHook
@@ -154,7 +154,7 @@ function fixture({ config = options, total = 900, previous, available = true, sh
     logger: { info: text => calls.logs.push(text), warn: text => calls.warnings.push(text) },
   }
   apply(ctx, config, {
-    record: (_owner, type, data) => { calls.records.push({ type, data }) },
+    record: recordHook ?? ((_owner, type, data) => { calls.records.push({ type, data }) }),
   })
   async function step({ turn = 1, signal = new AbortController().signal, modelSelection = route, claimed = [],
     decision = { kind: 'enter', messages: claimed }, beforeDecision } = {}) {
@@ -1311,4 +1311,97 @@ test('turning the row on during a transaction records it', async () => {
   assert.equal(probe.calls.records.length, 1)
   assert.equal(probe.calls.records[0].data.verdict, 'match')
   assert.deepEqual(probe.calls.records[0].data.expected, summaryTarget)
+})
+
+
+test('a guard fold without a target does not borrow the old header rule target', async () => {
+  const oldRoute = { provider: 'p', model: 'old' }
+  const probe = fixture({
+    events: true,
+    previous: { config: oldRoute },
+    config: {
+      ...options,
+      rules: [
+        { ...route, surchargeAtTokens: 1000 },
+        { ...oldRoute, surchargeAtTokens: 1000, summaryTarget: routed('high') },
+      ],
+    },
+  })
+  await probe.step()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(probe.calls.records.length, 1)
+  assert.equal(probe.calls.records[0].data.trigger, 'guard-soft')
+  assert.equal(probe.calls.records[0].data.verdict, 'none')
+  assert.equal(probe.calls.records[0].data.expected, undefined)
+})
+
+test('a rejected record hook is warned about instead of escaping', async () => {
+  const probe = fixture({
+    previous: { config: route },
+    recordHook: async () => { throw new Error('record writer offline') },
+    config: { ...options, rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget }] },
+  })
+  probe.emitEvent('compaction/start', { compactionId: 'c14', turn: 1 })
+  probe.dispatch(compactionRequest())
+  probe.emitEvent('compaction/summary', { compactionId: 'c14', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c14', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.match(probe.calls.warnings.join('\n'), /record writer offline/)
+})
+
+test('the dispatch gate blocks a non-finite estimate', () => {
+  const probe = fixture({
+    config: { ...options, enforceLine: true, maxAttempts: 1 },
+  })
+  const request = {
+    provider: route.provider,
+    model: route.model,
+    sessionId: 'session-test',
+    messages: [{ role: 'user', tokens: Number.NaN }],
+  }
+  assert.throws(
+    () => probe.dispatch(request),
+    error => error.name === 'SurchargeLineError' && /blocked before dispatch/.test(error.message),
+  )
+})
+
+test('turning the row on after the summary call still observes its route', async () => {
+  const config = {
+    ...options, showSummaryRoute: false,
+    rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }],
+  }
+  const probe = fixture({ previous: { config: route }, config })
+  probe.emitEvent('compaction/start', { compactionId: 'c15', turn: 1 })
+  probe.dispatch(compactionRequest())
+  config.showSummaryRoute = true
+  probe.emitEvent('compaction/summary', { compactionId: 'c15', provider: summaryTarget.provider, model: summaryTarget.model })
+  probe.emitEvent('compaction/end', { compactionId: 'c15', turn: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.observed, true)
+  assert.equal(data.reasoningEffort, 'high')
+  assert.equal(data.verdict, 'match')
+})
+
+test('a failed summary still records the observed route when the row is enabled late', async () => {
+  const config = {
+    ...options, showSummaryRoute: false,
+    rules: [{ ...route, surchargeAtTokens: 1000, summaryTarget: routed('high') }],
+  }
+  const probe = fixture({ previous: { config: route }, config })
+  probe.emitEvent('compaction/start', { compactionId: 'c16', turn: 1 })
+  probe.dispatch(compactionRequest())
+  config.showSummaryRoute = true
+  probe.emitEvent('compaction/end', { compactionId: 'c16', turn: 1, error: 'summary failed before a checkpoint' })
+  await new Promise(resolve => setImmediate(resolve))
+
+  const { data } = probe.calls.records[0]
+  assert.equal(data.provider, summaryTarget.provider)
+  assert.equal(data.model, summaryTarget.model)
+  assert.equal(data.observed, true)
+  assert.equal(data.verdict, 'match')
+  assert.equal(data.error, 'summary failed before a checkpoint')
 })

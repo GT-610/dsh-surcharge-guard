@@ -141,7 +141,8 @@ export type CompactionVerdict = 'match' | 'route' | 'effort' | 'extra' | 'unobse
  * request: a route override that never reached the call is a mismatch even
  * when the settings page still holds the target.
  *
- * @param options.expected - the rule's summary target at transaction start.
+ * @param options.expected - the target a guard fold preselected, or the rule target
+ *   resolved from the start-time chat route when the record is written.
  * @param options.provider - provider recorded for the summary call.
  * @param options.model - model recorded for the summary call.
  * @param options.reasoningEffort - effort on the request at the waterfall end.
