@@ -8,6 +8,22 @@ import {
 /** Log-only record per finished compaction; the transcript row reads it. */
 const COMPACTION_RECORD = 'plugin:dsh-surcharge-guard/compaction'
 
+/** The record writer both session packages export under the same name. */
+type RecordWriter = (session: unknown, type: string, data: unknown) => unknown
+
+/** What one candidate package may export; either package may omit the writer. */
+type RecordModule = { appendPluginRecord?: RecordWriter }
+
+/**
+ * Packages that export `appendPluginRecord`, newest first.
+ *
+ * DSH 0.3.0 split the session packages: the writer moved from
+ * `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`, and the
+ * supported 0.2.2 line still exports it from the former. Both spell the same
+ * call, so the first package that resolves and exports the function wins.
+ */
+const RECORD_WRITER_PACKAGES = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session'] as const
+
 /**
  * Cached `appendPluginRecord`, imported lazily.
  *
@@ -15,7 +31,7 @@ const COMPACTION_RECORD = 'plugin:dsh-surcharge-guard/compaction'
  * lazy means the Host half still loads where the session package resolves
  * differently, with that row simply missing.
  */
-let appendRecordWriter: ((session: unknown, type: string, data: unknown) => unknown) | undefined
+let appendRecordWriter: RecordWriter | undefined
 
 /** Append one compaction record; a failure is reported, never fatal to the step. */
 async function appendCompactionRecord(ctx: Context, session: unknown, data: Record<string, unknown>): Promise<void> {
@@ -30,32 +46,56 @@ async function appendCompactionRecord(ctx: Context, session: unknown, data: Reco
 /**
  * Load `appendPluginRecord` from the session package the Host itself uses.
  *
- * A linked plugin may resolve its own copy of `@deepseek-ai/dsh-session`, but
- * that copy brands `Session` differently and rejects this process's session
+ * A linked plugin may resolve its own copy of either session package, but that
+ * copy brands `Session` differently and rejects this process's session
  * instance. Resolving from the Host installation anchor (`DSH_INSTALL_DIR`)
  * loads the same module instance the Host already holds, so the record is
  * accepted; a bare specifier remains the fallback when no anchor exists.
+ *
+ * @returns the first candidate package that resolves and exports the writer.
+ * @throws when no candidate offers it.
  */
-async function loadPluginRecordWriter(): Promise<(session: unknown, type: string, data: unknown) => unknown> {
-  type SessionModule = { appendPluginRecord?: (session: unknown, type: string, data: unknown) => unknown }
+async function loadPluginRecordWriter(): Promise<RecordWriter> {
   const anchor = process.env.DSH_INSTALL_DIR
+  for (const specifier of RECORD_WRITER_PACKAGES) {
+    const writer = await loadRecordWriterFrom(specifier, anchor)
+    if (writer !== undefined) return writer
+  }
+  throw new Error(`appendPluginRecord is unavailable in ${RECORD_WRITER_PACKAGES.join(' or ')}`)
+}
+
+/**
+ * Resolve one candidate package the way the Host holds it.
+ *
+ * Both routes are attempted for every candidate, because which one can answer
+ * depends on the line the Host runs: the anchor sees the installation's own
+ * copy, while the bare specifier covers a plugin loaded beside a Host that put
+ * the package within normal resolution.
+ *
+ * @param specifier - package name to import, without a subpath.
+ * @param anchor - Host installation directory, when the runtime exposes one.
+ * @returns that package's writer, or undefined when this candidate cannot supply it.
+ */
+async function loadRecordWriterFrom(specifier: string, anchor: string | undefined): Promise<RecordWriter | undefined> {
   if (anchor !== undefined && anchor !== '') {
     try {
       const { createRequire } = await import('node:module')
       const { pathToFileURL } = await import('node:url')
       const manifest = `${anchor.replace(/[\\/]+$/, '')}/package.json`
-      const resolved = createRequire(manifest).resolve('@deepseek-ai/dsh-session')
-      const module = await import(pathToFileURL(resolved).href) as SessionModule
+      const resolved = createRequire(manifest).resolve(specifier)
+      const module = await import(pathToFileURL(resolved).href) as RecordModule
       if (typeof module.appendPluginRecord === 'function') return module.appendPluginRecord
     } catch {
-      // No usable installation anchor; fall back to normal resolution.
+      // Not resolvable from this installation, or it carries no writer.
     }
   }
-  const module = await import('@deepseek-ai/dsh-session') as SessionModule
-  if (typeof module.appendPluginRecord !== 'function') {
-    throw new Error('appendPluginRecord is unavailable')
+  try {
+    const module = await import(specifier) as RecordModule
+    if (typeof module.appendPluginRecord === 'function') return module.appendPluginRecord
+  } catch {
+    // Not resolvable from the plugin either; the caller tries the next package.
   }
-  return module.appendPluginRecord
+  return undefined
 }
 
 function compactionFor(ctx: Context, agent: unknown): CompactionService | undefined {

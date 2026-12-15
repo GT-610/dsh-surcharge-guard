@@ -455,14 +455,19 @@ type CatalogResult = Omit<CatalogState, 'status'> & {
   failures: CatalogState['failures']
 }
 
-/** A live `remote.modelCatalog()` answer. */
+/** One live model-catalog answer, whichever Remote namespace serves it. */
 interface CatalogAnswer {
   ok?: boolean
   error?: { message?: string }
   value?: { groups?: CatalogState['groups'], failures?: CatalogState['failures'] }
 }
 
-/** A remote session service exposing the model catalog. */
+/** The `models` Remote namespace, which serves the catalog from DSH 0.3.0 on. */
+interface ModelCatalogRemote {
+  catalog(): Promise<CatalogAnswer>
+}
+
+/** The session Remote namespace, which served the catalog through DSH 0.2.2. */
 interface RemoteSession {
   modelCatalog(): Promise<CatalogAnswer>
 }

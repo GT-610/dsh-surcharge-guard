@@ -568,20 +568,30 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
-    function remoteOf(ctx: ClientContext): RemoteSession | undefined {
+    /**
+     * The catalog call this Client runtime exposes, or undefined when none does.
+     *
+     * DSH 0.3.0 moved the deployment catalog to the `models` Remote namespace
+     * and removed `session.modelCatalog`; the supported 0.2.2 line still serves
+     * it from the session namespace. Both answer the same
+     * `{ ok, value: { groups, failures } }`, so one reader covers either Host.
+     */
+    function catalogReader(ctx: ClientContext): (() => Promise<CatalogAnswer>) | undefined {
+      const models = getOptional(ctx, 'remote.models') as ModelCatalogRemote | undefined
+      if (typeof models?.catalog === 'function') return () => models.catalog()
       for (const key of ['remote.session', 'remote']) {
         const candidate = getOptional(ctx, key)
-        const session = candidate?.session ?? candidate
-        if (typeof session?.modelCatalog === 'function') return session
+        const session = (candidate?.session ?? candidate) as RemoteSession | undefined
+        if (typeof session?.modelCatalog === 'function') return () => session.modelCatalog()
       }
       return undefined
     }
 
     async function loadCatalog(ctx: ClientContext): Promise<CatalogResult> {
-      const remote = remoteOf(ctx)
-      if (typeof remote?.modelCatalog !== 'function') return { unavailable: true, groups: [], failures: [] }
+      const read = catalogReader(ctx)
+      if (read === undefined) return { unavailable: true, groups: [], failures: [] }
       try {
-        const result = await remote.modelCatalog()
+        const result = await read()
         if (result?.ok !== true) {
           return { failed: true, reason: result?.error?.message, groups: [], failures: [] }
         }
