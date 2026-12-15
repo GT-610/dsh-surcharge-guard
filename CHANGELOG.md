@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+- Support DSH `0.3.0-rc.2` alongside `0.2.2-rc.5`, which is now the oldest release the manifest
+  accepts. 0.3.0 split the session packages: `appendPluginRecord` moved from
+  `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`, so the record writer is resolved
+  from the first of the two that the Host exports, still through `DSH_INSTALL_DIR`; without that the
+  summary-route row silently disappeared on 0.3.0 while the guard itself kept working. 0.3.0 also
+  moved the deployment model catalog from `remote.session.modelCatalog()` to
+  `remote.models.catalog()`, so the settings page reads whichever namespace the running Client
+  serves — otherwise family prefill and the summary-model/effort pickers fell back to the models
+  declared in `llm-pi-ai` alone. The installed-DSH suite now creates its Session on either line
+  (the session data service plus the projection registry on 0.3.0, `SessionStore.create` on 0.2.2)
+  and runs green against both; a Client test covers the newer catalog namespace and its precedence.
+
 - Fix the build on a CRLF checkout. `scripts/build.mjs` right-trimmed only `[ \t]`, so with
   `core.autocrlf=true` (the Git for Windows default) every line still ended in `\r`, the space
   an erased `as` clause left behind survived, and `pnpm build` left `index.js`, `logic.js` and

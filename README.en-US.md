@@ -6,7 +6,7 @@ Set a long-context surcharge threshold per provider and model in DeepSeek Harnes
 
 ## Installation
 
-Requires DSH `>= 0.2.2-rc.1`; building and testing need Node.js `>= 22.19.0`.
+Supports DSH `0.2.2-rc.5` through `0.3.0-rc.2`; building and testing need Node.js `>= 22.19.0`.
 
 Install from npm:
 

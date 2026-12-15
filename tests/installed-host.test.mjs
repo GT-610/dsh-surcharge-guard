@@ -7,6 +7,52 @@ import * as guard from '../index.js'
 const install = process.env.DSH_INSTALL_DIR
 const useInstalled = Boolean(install) && (process.versions.electron !== undefined || !install.includes('.asar'))
 
+/** Load one package from the installation, or undefined when that line has no such package. */
+async function loadOptional(load, name) {
+  try {
+    return await load(name)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Create one store-owned Session on either supported DSH line.
+ *
+ * 0.3.0 split the store out of `@deepseek-ai/dsh-session` and replaced
+ * `SessionStore.create()` with Session-data ownership: data comes from
+ * `ctx.sessionData`, is prepared into the store, flushed, entered, and
+ * announced. 0.2.2 still creates through the store itself. Both leave a
+ * published Session, which the transcript-row listener requires.
+ *
+ * @param load - installation-anchored package loader.
+ * @param ctx - the test's Cordis context.
+ * @param id - Session id for the new Session.
+ * @returns the published, store-owned Session.
+ */
+async function openSession(load, ctx, id) {
+  const { SessionId } = await load('dsh-session')
+  const split = await loadOptional(load, 'dsh-session-store')
+  if (split === undefined) {
+    const { SessionStore } = await load('dsh-session')
+    return new SessionStore(ctx).create(SessionId(id))
+  }
+  const { default: Persisted } = await load('dsh-session-data-persisted')
+  const { SessionProjectionRegistry } = await load('dsh-session-projection')
+  await ctx.plugin(Persisted)
+  // 0.3.0's Basic backend registers an answered-route projection at
+  // construction, so the registry that owns projections must be mounted.
+  await ctx.plugin(SessionProjectionRegistry)
+  const { default: SessionStore } = split
+  const store = new SessionStore(ctx)
+  const data = await ctx.sessionData.create(SessionId(id), { cwd: process.cwd() }, { mode: 'create' })
+  const session = store.prepare(data, { mode: 'create' })
+  await data.flush()
+  store.enter(session)
+  store.announce(session)
+  return session
+}
+
 /** Poll a live condition; the record lands after a microtask and a lazy import. */
 async function waitFor(check, label, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs
@@ -34,7 +80,6 @@ async function run({ maxAttempts = 1, stubSummarizer = true, anchor } = {}) {
   const require = createRequire(`${install}/package.json`)
   const load = name => import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)))
   const { Context, Service } = await load('cordis')
-  const { SessionId, SessionStore } = await load('dsh-session')
   const { agentEvents } = await load('dsh-agent')
   const { createAssistantMessage, createUserMessage } = await load('dsh-llm')
   const { BasicCompactionEngine } = await load('dsh-compaction-basic')
@@ -43,8 +88,7 @@ async function run({ maxAttempts = 1, stubSummarizer = true, anchor } = {}) {
   const id = `surcharge-guard-offline-${maxAttempts}-${Math.random().toString(16).slice(2, 8)}`
   // A store-owned session publishes `session/event`; a detached one does not,
   // and the transcript-row listener depends on that publication.
-  const store = new SessionStore(ctx)
-  const session = store.create(SessionId(id))
+  const session = await openSession(load, ctx, id)
   const route = { provider: 'offline', model: 'guarded' }
   const agent = { id: session.id, ctx, session, options: route }
   const signal = new AbortController().signal

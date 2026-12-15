@@ -1,6 +1,6 @@
 {
   "name": "dsh-surcharge-guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Estimate long-context surcharge risk and compact history near per-model thresholds in DeepSeek Harness.",
   "keywords": [
     "dsh",
@@ -27,7 +27,7 @@
   "packageManager": "pnpm@12.3.4",
   "engines": {
     "node": ">=22.19.0",
-    "dsh": ">=0.2.2-rc.1"
+    "dsh": ">=0.2.2-rc.5"
   },
   "exports": {
     ".": "./index.js",
@@ -58,7 +58,7 @@
     "@deepseek-ai/schemastery": "^3.18.4"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-session": ">=0.2.2-rc.1"
+    "@deepseek-ai/dsh-session": ">=0.2.2-rc.5"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-session": "0.2.2-rc.5",
