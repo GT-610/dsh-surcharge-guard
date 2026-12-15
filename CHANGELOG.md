@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
 - Support DSH `0.3.0-rc.2` alongside `0.2.2-rc.5`, which is now the oldest release the manifest
   accepts. 0.3.0 split the session packages: `appendPluginRecord` moved from
   `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`, so the record writer is resolved
