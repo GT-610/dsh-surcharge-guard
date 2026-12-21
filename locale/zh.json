@@ -34,6 +34,8 @@
   "cleanupConfirm": "确认清理 {count} 条？",
   "cleanupDone": "已清理 {count} 条失效规则。",
   "cleanupUnavailable": "配置列表为空或读取不到，或实时目录不可用、尚未读取完或读取失败，暂时无法判断哪些规则失效。",
+  "cleanupPreview": "将删除这些规则：{rules}",
+  "cleanupRoutes": "这些规则的自定义摘要路由也会一并移除，摘要会改用会话自身的路由：{routes}",
   "addTitle": "一键添加",
   "addHint": "按模型家族预填建议阈值。新增规则默认启用；预填的阈值只是建议值，请按具体服务商的定价核对后调整。",
   "addFamily": "预填 {family} 规则",

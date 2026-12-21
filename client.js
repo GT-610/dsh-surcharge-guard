@@ -37,6 +37,8 @@ window.__ModuleLoader__.load({
       "cleanupConfirm": "确认清理 {count} 条？",
       "cleanupDone": "已清理 {count} 条失效规则。",
       "cleanupUnavailable": "配置列表为空或读取不到，或实时目录不可用、尚未读取完或读取失败，暂时无法判断哪些规则失效。",
+      "cleanupPreview": "将删除这些规则：{rules}",
+      "cleanupRoutes": "这些规则的自定义摘要路由也会一并移除，摘要会改用会话自身的路由：{routes}",
       "addTitle": "一键添加",
       "addHint": "按模型家族预填建议阈值。新增规则默认启用；预填的阈值只是建议值，请按具体服务商的定价核对后调整。",
       "addFamily": "预填 {family} 规则",
@@ -125,6 +127,8 @@ window.__ModuleLoader__.load({
       "cleanupConfirm": "Remove {count} stale rules?",
       "cleanupDone": "Removed {count} stale rules.",
       "cleanupUnavailable": "The configured model list is empty or unavailable, or the live catalog is unavailable, still loading or has failed, so stale rules cannot be identified.",
+      "cleanupPreview": "These rules will be removed: {rules}",
+      "cleanupRoutes": "Their custom summary routes are removed too, so summaries go to the session's own route: {routes}",
       "addTitle": "Quick add",
       "addHint": "Prefill suggested family thresholds. New rules start enabled; the prefilled threshold is only a suggestion, so check the price for the specific provider.",
       "addFamily": "Prefill {family} rules",
@@ -693,14 +697,15 @@ window.__ModuleLoader__.load({
       const modelListReady = declared.status === 'ready'
         && Object.values(providers).some(profile => (profile?.models?.length ?? 0) > 0)
       const catalogAnswered = catalog.status === 'ready' && !catalog.failed && !catalog.unavailable
-      // A failure that names no provider cannot be mapped to the rules it might
-      // have covered, so every one of them stays until the catalog answers.
-      const unresolvedCatalogFailure = catalog.failures.some(failure => !failure.id && !failure.name)
+      // Only a provider ID maps to a rule; a display name may not. A failure
+      // that carries no ID cannot say which rules it might have covered, so
+      // every one of them stays until the catalog answers.
+      const unresolvedCatalogFailure = catalog.failures.some(failure => (
+        typeof failure.id !== 'string' || failure.id.length === 0
+      ))
       const cleanupReady = modelListReady && catalogAnswered && !unresolvedCatalogFailure
       const knownRoutes = new Set([...rows.values()].map(entry => ruleKey(ruleIdentity(entry))))
-      const unknownProviders = new Set(catalog.failures.flatMap(failure => (
-        [failure.id, failure.name].filter((name) => typeof name === 'string' && name.length > 0)
-      )))
+      const unknownProviders = new Set(catalog.failures.map(failure => failure.id))
       /** Rules whose route neither configured nor live models name. */
       const staleRules = cleanupReady
         ? rules.filter(entry => {
@@ -709,14 +714,21 @@ window.__ModuleLoader__.load({
           })
         : []
       const staleSignature = JSON.stringify(staleRules.map(entry => ruleKey(ruleIdentity(entry))))
-      // Any new save, declaration change or catalog scan makes the old
+      // Any new rule content, declaration, catalog scan or save makes the old
       // confirmation stale, even if the rule set returns to the same shape.
       const cleanupBasis = JSON.stringify([
-        snapshot.revision ?? -1, declared.revision ?? -1, catalogGeneration, cleanupReady,
+        snapshot.revision ?? -1, declared.revision ?? -1, catalogGeneration, cleanupReady, rules,
       ])
       const cleanupConfirmed = cleanupArmed !== null
         && cleanupArmed.signature === staleSignature
         && cleanupArmed.basis === cleanupBasis
+        && cleanupArmed.expiresAt > Date.now()
+      const staleLabels = staleRules.map(entry => `${entry.provider}/${entry.model}`)
+      // Removing a rule also drops its own summary route, which may send the
+      // compaction request (history and tools included) somewhere else.
+      const lostSummaryRoutes = staleRules.flatMap(entry => entry.summaryTarget === undefined || entry.summaryTarget === null
+        ? []
+        : [`${entry.provider}/${entry.model} → ${entry.summaryTarget.provider}/${entry.summaryTarget.model}`])
       React.useEffect(() => {
         setCleanupArmed(null)
       }, [cleanupBasis, staleSignature])
@@ -767,8 +779,9 @@ window.__ModuleLoader__.load({
        */
       async function cleanupStale() {
         if (disabled || staleRules.length === 0) return
-        if (!cleanupConfirmed) {
-          setCleanupArmed({ signature: staleSignature, basis: cleanupBasis })
+        const now = Date.now()
+        if (!cleanupConfirmed || cleanupArmed === null || cleanupArmed.expiresAt <= now) {
+          setCleanupArmed({ signature: staleSignature, basis: cleanupBasis, expiresAt: now + 5000 })
           return
         }
         setCleanupArmed(null)
@@ -872,6 +885,10 @@ window.__ModuleLoader__.load({
               ? t('cleanupConfirm').replace('{count}', String(staleRules.length))
               : `${t('cleanupMissing')} (${staleRules.length})`),
           ),
+          cleanupConfirmed ? h('p', { style: styles.intro },
+            t('cleanupPreview').replace('{rules}', staleLabels.join(', '))) : null,
+          cleanupConfirmed && lostSummaryRoutes.length > 0 ? h('p', { style: styles.intro },
+            t('cleanupRoutes').replace('{routes}', lostSummaryRoutes.join(', '))) : null,
           rules.length === 0 || cleanupReady ? null
             : h('p', { style: styles.intro }, t('cleanupUnavailable')),
           rules.length === 0 ? h('p', { style: styles.empty }, t('rulesEmpty')) :

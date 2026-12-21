@@ -9,8 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Add a cleanup action to the rules table. **Clean up stale rules (N)** / 清理失效规则 (N) removes the
   rules whose provider and model neither the configured model list nor the live catalog lists. The
   count names what the button would remove; one click arms it for exactly that set and saved version,
-  the second performs the removal, and any save, declaration change, catalog scan or five seconds
-  disarms it. It waits until the configured list and a live catalog have both answered, and a catalog
+  the second performs the removal, and any rule-content save, declaration change, catalog scan or five
+  seconds disarms it. The confirmation lists the rules and the custom summary routes they would drop,
+  so a rule that sent summaries to another provider is not removed silently. It waits until the configured list and a live catalog have both answered, and a catalog
   failure that names no provider suspends it, so a half-loaded page cannot offer to wipe rules whose
   route it has not seen yet. This is listing evidence, not proof that the Host refuses an unlisted
   route: a manually added rule can name a model neither source lists, and such rules are what the
