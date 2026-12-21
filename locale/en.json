@@ -33,7 +33,7 @@
   "cleanupMissing": "Clean up stale rules",
   "cleanupConfirm": "Remove {count} stale rules?",
   "cleanupDone": "Removed {count} stale rules.",
-  "cleanupUnavailable": "The model list is empty or unavailable, so stale rules cannot be identified.",
+  "cleanupUnavailable": "The configured model list or live catalog is empty or unavailable, so stale rules cannot be identified.",
   "addTitle": "Quick add",
   "addHint": "Prefill suggested family thresholds. New rules start enabled; the prefilled threshold is only a suggestion, so check the price for the specific provider.",
   "addFamily": "Prefill {family} rules",

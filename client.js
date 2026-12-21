@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
       "cleanupMissing": "清理失效规则",
       "cleanupConfirm": "确认清理 {count} 条？",
       "cleanupDone": "已清理 {count} 条失效规则。",
-      "cleanupUnavailable": "模型列表为空或读取不到，暂时无法判断哪些规则失效。",
+      "cleanupUnavailable": "配置列表或实时目录为空或读取不到，暂时无法判断哪些规则失效。",
       "addTitle": "一键添加",
       "addHint": "按模型家族预填建议阈值。新增规则默认启用；预填的阈值只是建议值，请按具体服务商的定价核对后调整。",
       "addFamily": "预填 {family} 规则",
@@ -124,7 +124,7 @@ window.__ModuleLoader__.load({
       "cleanupMissing": "Clean up stale rules",
       "cleanupConfirm": "Remove {count} stale rules?",
       "cleanupDone": "Removed {count} stale rules.",
-      "cleanupUnavailable": "The model list is empty or unavailable, so stale rules cannot be identified.",
+      "cleanupUnavailable": "The configured model list or live catalog is empty or unavailable, so stale rules cannot be identified.",
       "addTitle": "Quick add",
       "addHint": "Prefill suggested family thresholds. New rules start enabled; the prefilled threshold is only a suggestion, so check the price for the specific provider.",
       "addFamily": "Prefill {family} rules",
@@ -196,6 +196,10 @@ window.__ModuleLoader__.load({
     const EMPTY_SNAPSHOT = { status: 'unavailable', writable: false }
     const NO_SUBSCRIBE = () => () => {}
     const ruleKey = ({ provider, model }) => JSON.stringify([provider, model])
+    /** A rule's identity as the runtime normalizes it: provider and model trimmed. */
+    const ruleIdentity = ({ provider, model }) => ({
+      provider: provider.trim(), model: model.trim(),
+    })
 
     function formatTokens(value) {
       if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`
@@ -667,28 +671,39 @@ window.__ModuleLoader__.load({
       const [writeStatus, setWriteStatus] = React.useState(null)
       const writeInFlight = React.useRef(false)
       const [draft, setDraft] = React.useState({ provider: '', model: '', threshold: '' })
-      const [cleanupArmed, setCleanupArmed] = React.useState(false)
-      // A confirmation nobody answers must not stay armed: the next click on the
-      // same spot would then remove rules the reader no longer has in mind.
+      // The signature of the rule set the first click confirmed. A confirmation
+      // nobody answers must not stay armed, and one the rules have outgrown must
+      // not authorize a removal the reader never saw.
+      const [cleanupArmed, setCleanupArmed] = React.useState(null)
       React.useEffect(() => {
-        if (!cleanupArmed) return
-        const timer = setTimeout(() => setCleanupArmed(false), 5000)
+        if (cleanupArmed === null) return
+        const timer = setTimeout(() => setCleanupArmed(null), 5000)
         return () => clearTimeout(timer)
       }, [cleanupArmed])
       const rows = React.useMemo(() => mergeCatalog(declared.value?.providers, catalog), [declared.value, catalog])
       const rules = snapshot.value?.rules ?? []
       const onCount = rules.filter(entry => entry.enabled !== false).length
       const allOn = rules.length > 0 && onCount === rules.length
-      // The configured model list is the one authoritative answer to "can this
-      // rule ever match": a rule outside it has no route to guard, and unlike
-      // the live catalog it does not depend on the network or on provider auth.
+      // A route is callable when either the configuration or the live catalog
+      // names it: the catalog can list a model the configuration does not, and
+      // such a rule still guards a real request. Neither source may contradict
+      // the other by omission while it is still loading or has failed.
       const providers = declared.value?.providers ?? {}
       const modelListReady = declared.status === 'ready'
         && Object.values(providers).some(profile => (profile?.models?.length ?? 0) > 0)
-      /** Rules whose provider and model the configured model list no longer has. */
-      const staleRules = modelListReady
-        ? rules.filter(entry => !providers[entry.provider]?.models?.some(({ id }) => id === entry.model))
+      const catalogReady = catalog.status === 'ready' && !catalog.failed
+      const cleanupReady = modelListReady && catalogReady
+      const knownRoutes = new Set([...rows.values()].map(entry => ruleKey(ruleIdentity(entry))))
+      const unknownProviders = new Set(catalog.failures.map(failure => failure.id))
+      /** Rules whose route neither configured nor live models name. */
+      const staleRules = cleanupReady
+        ? rules.filter(entry => {
+            const identity = ruleIdentity(entry)
+            return !knownRoutes.has(ruleKey(identity)) && !unknownProviders.has(identity.provider)
+          })
         : []
+      const staleSignature = JSON.stringify(staleRules.map(entry => ruleKey(ruleIdentity(entry))))
+      const cleanupConfirmed = cleanupArmed !== null && cleanupArmed === staleSignature
       const enabled = snapshot.value?.enabled !== false
       const enforceLine = snapshot.value?.enforceLine !== false
       const showSummaryRoute = snapshot.value?.showSummaryRoute !== false
@@ -727,22 +742,23 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Remove the rules the model list no longer contains.
+       * Remove the rules no reachable route names.
        *
-       * The first click only arms the button; the list is removed on the second
-       * one, because a rule carries a threshold that is not recoverable from the
-       * panel and nothing else records what was deleted.
+       * The first click arms the button for the exact set it displayed; the
+       * second removes that set, because a rule carries a threshold that is not
+       * recoverable from the panel and nothing else records what was deleted.
        */
       async function cleanupStale() {
         if (disabled || staleRules.length === 0) return
-        if (!cleanupArmed) {
-          setCleanupArmed(true)
+        if (cleanupArmed !== staleSignature) {
+          setCleanupArmed(staleSignature)
           return
         }
-        setCleanupArmed(false)
-        const stale = new Set(staleRules.map(ruleKey))
-        const accepted = await write('rules', rules.filter(entry => !stale.has(ruleKey(entry))))
-        if (accepted) setNotice(t('cleanupDone').replace('{count}', String(stale.size)))
+        setCleanupArmed(null)
+        const stale = new Set(staleRules.map(entry => ruleKey(ruleIdentity(entry))))
+        const remaining = rules.filter(entry => !stale.has(ruleKey(ruleIdentity(entry))))
+        const accepted = await write('rules', remaining)
+        if (accepted) setNotice(t('cleanupDone').replace('{count}', String(rules.length - remaining.length)))
       }
 
       const existing = new Set(rules.map(ruleKey))
@@ -833,13 +849,13 @@ window.__ModuleLoader__.load({
             // says what the second one would remove.
             rules.length === 0 ? null : h('button', {
               type: 'button', disabled: disabled || staleRules.length === 0,
-              style: cleanupArmed ? { ...styles.button, ...styles.danger } : styles.button,
+              style: cleanupConfirmed ? { ...styles.button, ...styles.danger } : styles.button,
               onClick: cleanupStale,
-            }, cleanupArmed && staleRules.length > 0
+            }, cleanupConfirmed
               ? t('cleanupConfirm').replace('{count}', String(staleRules.length))
               : `${t('cleanupMissing')} (${staleRules.length})`),
           ),
-          rules.length === 0 || modelListReady ? null
+          rules.length === 0 || cleanupReady ? null
             : h('p', { style: styles.intro }, t('cleanupUnavailable')),
           rules.length === 0 ? h('p', { style: styles.empty }, t('rulesEmpty')) :
             h('table', { style: styles.table },
