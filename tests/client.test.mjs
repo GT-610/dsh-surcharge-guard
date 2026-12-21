@@ -249,6 +249,36 @@ test('prefills only the missing family matches and turns every new rule on', asy
   assert.equal(ui.button(familyLabel(0)).props.disabled, true)
 })
 
+test('removes only the rules the model list no longer contains, after a confirmation', async t => {
+  // The model list is the profile's own configuration, so a rule outside it has
+  // no route left to guard. The count is in the label: one click arms, and the
+  // second one is the one that writes.
+  const retired = { ...rule, model: 'gpt-5-retired' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, retired] })
+  const ui = await mount(t, { form, declared })
+  const label = `${en.cleanupMissing} (1)`
+  assert.equal(ui.button(label).props.disabled, false)
+  await ui.click(label)
+  assert.equal(form.writes.length, 0)
+  await ui.click(en.cleanupConfirm.replace('{count}', '1'))
+  assert.deepEqual(form.writes, [mutation('rules', [rule])])
+  assert.ok(ui.text().includes(en.cleanupDone.replace('{count}', '1')))
+  // Nothing stale is left, so the button returns to its disabled state.
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+})
+
+test('withholds the cleanup until the model list answers', async t => {
+  // A missing or empty list cannot mean "every rule is stale"; the button stays
+  // out of reach and says why instead of offering a wipe.
+  const declared = formStore(undefined, { status: 'loading' })
+  const ui = await mount(t, { declared })
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+  assert.ok(ui.text().includes(en.cleanupUnavailable))
+  await act(async () => declared.publish({ status: 'ready', value: { providers: {} } }))
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+})
+
 test('turns every rule on or off from one switch and reports the enabled count', async t => {
   const off = { ...rule, model: 'gpt-6-luna', enabled: false }
   const form = formStore({ ...normal, rules: [rule, off] })

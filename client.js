@@ -33,6 +33,10 @@ window.__ModuleLoader__.load({
       "enableAll": "全部启用",
       "disableAll": "全部停用",
       "rulesSummary": "已启用 {on}/{total}",
+      "cleanupMissing": "清理失效规则",
+      "cleanupConfirm": "确认清理 {count} 条？",
+      "cleanupDone": "已清理 {count} 条失效规则。",
+      "cleanupUnavailable": "模型列表为空或读取不到，暂时无法判断哪些规则失效。",
       "addTitle": "一键添加",
       "addHint": "按模型家族预填建议阈值。新增规则默认启用；预填的阈值只是建议值，请按具体服务商的定价核对后调整。",
       "addFamily": "预填 {family} 规则",
@@ -117,6 +121,10 @@ window.__ModuleLoader__.load({
       "enableAll": "Enable all",
       "disableAll": "Disable all",
       "rulesSummary": "{on}/{total} enabled",
+      "cleanupMissing": "Clean up stale rules",
+      "cleanupConfirm": "Remove {count} stale rules?",
+      "cleanupDone": "Removed {count} stale rules.",
+      "cleanupUnavailable": "The model list is empty or unavailable, so stale rules cannot be identified.",
       "addTitle": "Quick add",
       "addHint": "Prefill suggested family thresholds. New rules start enabled; the prefilled threshold is only a suggestion, so check the price for the specific provider.",
       "addFamily": "Prefill {family} rules",
@@ -659,10 +667,28 @@ window.__ModuleLoader__.load({
       const [writeStatus, setWriteStatus] = React.useState(null)
       const writeInFlight = React.useRef(false)
       const [draft, setDraft] = React.useState({ provider: '', model: '', threshold: '' })
+      const [cleanupArmed, setCleanupArmed] = React.useState(false)
+      // A confirmation nobody answers must not stay armed: the next click on the
+      // same spot would then remove rules the reader no longer has in mind.
+      React.useEffect(() => {
+        if (!cleanupArmed) return
+        const timer = setTimeout(() => setCleanupArmed(false), 5000)
+        return () => clearTimeout(timer)
+      }, [cleanupArmed])
       const rows = React.useMemo(() => mergeCatalog(declared.value?.providers, catalog), [declared.value, catalog])
       const rules = snapshot.value?.rules ?? []
       const onCount = rules.filter(entry => entry.enabled !== false).length
       const allOn = rules.length > 0 && onCount === rules.length
+      // The configured model list is the one authoritative answer to "can this
+      // rule ever match": a rule outside it has no route to guard, and unlike
+      // the live catalog it does not depend on the network or on provider auth.
+      const providers = declared.value?.providers ?? {}
+      const modelListReady = declared.status === 'ready'
+        && Object.values(providers).some(profile => (profile?.models?.length ?? 0) > 0)
+      /** Rules whose provider and model the configured model list no longer has. */
+      const staleRules = modelListReady
+        ? rules.filter(entry => !providers[entry.provider]?.models?.some(({ id }) => id === entry.model))
+        : []
       const enabled = snapshot.value?.enabled !== false
       const enforceLine = snapshot.value?.enforceLine !== false
       const showSummaryRoute = snapshot.value?.showSummaryRoute !== false
@@ -698,6 +724,25 @@ window.__ModuleLoader__.load({
           writeInFlight.current = false
           setWriteStatus(status)
         }
+      }
+
+      /**
+       * Remove the rules the model list no longer contains.
+       *
+       * The first click only arms the button; the list is removed on the second
+       * one, because a rule carries a threshold that is not recoverable from the
+       * panel and nothing else records what was deleted.
+       */
+      async function cleanupStale() {
+        if (disabled || staleRules.length === 0) return
+        if (!cleanupArmed) {
+          setCleanupArmed(true)
+          return
+        }
+        setCleanupArmed(false)
+        const stale = new Set(staleRules.map(ruleKey))
+        const accepted = await write('rules', rules.filter(entry => !stale.has(ruleKey(entry))))
+        if (accepted) setNotice(t('cleanupDone').replace('{count}', String(stale.size)))
       }
 
       const existing = new Set(rules.map(ruleKey))
@@ -784,7 +829,18 @@ window.__ModuleLoader__.load({
               type: 'button', disabled, style: styles.button,
               onClick: () => write('rules', rules.map(entry => ({ ...entry, enabled: !allOn }))),
             }, t(allOn ? 'disableAll' : 'enableAll')),
+            // Two-step, with the count in the label so the first click already
+            // says what the second one would remove.
+            rules.length === 0 ? null : h('button', {
+              type: 'button', disabled: disabled || staleRules.length === 0,
+              style: cleanupArmed ? { ...styles.button, ...styles.danger } : styles.button,
+              onClick: cleanupStale,
+            }, cleanupArmed && staleRules.length > 0
+              ? t('cleanupConfirm').replace('{count}', String(staleRules.length))
+              : `${t('cleanupMissing')} (${staleRules.length})`),
           ),
+          rules.length === 0 || modelListReady ? null
+            : h('p', { style: styles.intro }, t('cleanupUnavailable')),
           rules.length === 0 ? h('p', { style: styles.empty }, t('rulesEmpty')) :
             h('table', { style: styles.table },
               h('thead', null, h('tr', null, ...['colProvider', 'colModel', 'colLine', 'cap', 'colStatus', 'colActions']

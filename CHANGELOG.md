@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Add a cleanup action to the rules table. **Clean up stale rules (N)** / 清理失效规则 (N) removes the
+  rules whose provider and model the configured model list no longer contains — the one stale signal
+  that depends neither on the live catalog nor on provider auth — after a second confirming click, and
+  stays disabled while that list is empty or unreadable so a loading page cannot offer to wipe every
+  rule. Surviving rules keep their enabled flag, threshold and summary route; the removed thresholds
+  are not recoverable from the page, which is what the confirmation is for.
+
 ## [0.1.1] - 2026-12-15
 
 - Support DSH `0.3.0-rc.2` alongside `0.2.2-rc.5`, which is now the oldest release the manifest
