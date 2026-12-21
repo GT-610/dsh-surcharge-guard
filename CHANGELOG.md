@@ -10,10 +10,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rules whose provider and model neither the configured model list nor the live catalog names: the
   catalog can list a model the configuration does not, and that route is still callable. The count
   names what the button would remove; one click arms it for exactly that set, the second performs the
-  removal, and a change to the set or five seconds disarms it. It waits while either source is empty,
-  still loading or failed, so a half-loaded page cannot offer to wipe rules whose route it has not seen
-  yet. Surviving rules keep their enabled flag, threshold and summary route; the removed thresholds
-  are not recoverable from the page, which is what the confirmation is for.
+  removal, and a change to the set or five seconds disarms it. It waits while the configured list is
+  empty or unreadable, or while the live catalog is still loading or has failed, so a half-loaded page
+  cannot offer to wipe rules whose route it has not seen yet. Surviving rules keep their enabled flag,
+  threshold and summary route; the removed thresholds are not recoverable from the page, which is what
+  the confirmation is for.
 
 ## [0.1.1] - 2026-12-15
 

@@ -34,7 +34,7 @@ After enabling the plugin, open **Plugins → Surcharge guard**:
 1. Use “Prefill GPT rules”, “Prefill Gemini rules”, or another family button to add suggestions, or enter the provider and model IDs manually. New rules start enabled.
 2. Check the surcharge threshold against the specific provider's pricing and edit it where they differ. Prefills are not verified provider rates.
 3. Keep the master switch on. “Triggers at” shows the surcharge threshold minus the safety margin, with a minimum of one token.
-4. New rules start enabled, so a rule takes effect as soon as it is added; the prefilled threshold is only a suggestion, so check it against the provider's pricing. The status column is a switch beside an **Enabled / Off** badge, the header shows how many rules are on, and **Enable all / Disable all** handles the whole table. **Clean up stale rules (n)** in the same header removes the rules that neither the configured model list nor the live catalog names, after a second confirming click; it is disabled while either list is empty, unavailable or still loading.
+4. New rules start enabled, so a rule takes effect as soon as it is added; the prefilled threshold is only a suggestion, so check it against the provider's pricing. The status column is a switch beside an **Enabled / Off** badge, the header shows how many rules are on, and **Enable all / Disable all** handles the whole table. **Clean up stale rules (n)** in the same header removes the rules that neither the configured model list nor the live catalog names, after a second confirming click; it is disabled while the configured list is empty or unavailable, or the live catalog is still loading or has failed.
 
 | Goal | Action |
 |---|---|
