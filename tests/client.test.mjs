@@ -249,6 +249,175 @@ test('prefills only the missing family matches and turns every new rule on', asy
   assert.equal(ui.button(familyLabel(0)).props.disabled, true)
 })
 
+test('removes only the rules the model list no longer contains, after a confirmation', async t => {
+  // Neither source lists the retired model. The count is in the label: one
+  // click arms, and the second one is the one that writes.
+  const retired = { ...rule, model: 'gpt-5-retired' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, retired] })
+  const ui = await mount(t, { form, declared })
+  const label = `${en.cleanupMissing} (1)`
+  assert.equal(ui.button(label).props.disabled, false)
+  await ui.click(label)
+  assert.equal(form.writes.length, 0)
+  await ui.click(en.cleanupConfirm.replace('{count}', '1'))
+  assert.deepEqual(form.writes, [mutation('rules', [rule])])
+  assert.ok(ui.text().includes(en.cleanupDone.replace('{count}', '1')))
+  // Nothing stale is left, so the button returns to its disabled state.
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+})
+
+test('withholds the cleanup until the model list answers', async t => {
+  // A missing or empty list cannot mean "every rule is stale"; the button stays
+  // out of reach and says why instead of offering a wipe.
+  const declared = formStore(undefined, { status: 'loading' })
+  const ui = await mount(t, { declared })
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+  assert.ok(ui.text().includes(en.cleanupUnavailable))
+  await act(async () => declared.publish({ status: 'ready', value: { providers: {} } }))
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+})
+
+test('withholds the cleanup until a live catalog answers', async t => {
+  // A missing catalog interface is an unanswered source, not an empty answer:
+  // the configuration alone cannot show which routes the Host still lists.
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const ui = await mount(t, {
+    declared, catalogMissing: true, form: formStore({ ...normal, rules: [rule, { ...rule, model: 'gpt-5-retired' }] }),
+  })
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+  assert.ok(ui.text().includes(en.cleanupUnavailable))
+})
+
+test('keeps the rules of a provider whose catalog read failed', async t => {
+  // A failed provider says nothing about its routes, so its rules stay even
+  // when the configured list does not name them.
+  const elsewhere = { ...rule, provider: 'q', model: 'm' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, elsewhere] })
+  const modelCatalog = async () => ({ ok: true, value: {
+    groups: [], failures: [{ id: 'q', name: 'Provider Q', message: 'offline' }],
+  } })
+  const ui = await mount(t, { form, declared, modelCatalog })
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+})
+
+test('withholds the cleanup when a catalog failure names no provider', async t => {
+  // A display name may not be the provider ID, so nothing can map such a
+  // failure to the rules it might have covered.
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, { ...rule, model: 'gpt-5-retired' }] })
+  const modelCatalog = async () => ({ ok: true, value: {
+    groups: [], failures: [{ name: 'Provider Q', message: 'offline' }],
+  } })
+  const ui = await mount(t, { form, declared, modelCatalog })
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+  assert.ok(ui.text().includes(en.cleanupUnavailable))
+})
+
+test('keeps a rule the live catalog still routes without a configured model', async t => {
+  // The catalog can name a model the configuration does not; deleting its rule
+  // would drop protection from a route that still answers.
+  const liveOnly = { ...rule, model: 'gpt-7-live' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, liveOnly] })
+  const modelCatalog = async () => ({ ok: true, value: { groups: [{ id: 'p', models: [
+    { id: rule.model }, { id: liveOnly.model },
+  ] }], failures: [] } })
+  const ui = await mount(t, { form, declared, modelCatalog })
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+})
+
+test('matches a stored rule the way the runtime trims it', async t => {
+  // normalizeRule trims provider and model, so a padded pair still guards the
+  // route; cleanup must not treat it as stale and remove its threshold.
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const padded = { ...rule, provider: ' p ', model: ` ${rule.model} ` }
+  const form = formStore({ ...normal, rules: [padded] })
+  const ui = await mount(t, { form, declared })
+  assert.equal(ui.button(`${en.cleanupMissing} (0)`).props.disabled, true)
+})
+
+test('disarms a confirmation the stale set has moved past', async t => {
+  // The first click confirmed removing the retired rule. Once the list names
+  // that rule instead, the armed confirmation describes a different removal and
+  // must not authorize it.
+  const retired = { ...rule, model: 'gpt-5-retired' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, retired] })
+  const modelCatalog = async () => ({ ok: true, value: { groups: [{ id: 'p', models: [
+    { id: 'gpt-6-elsewhere' },
+  ] }], failures: [] } })
+  const ui = await mount(t, { form, declared, modelCatalog })
+  await ui.click(`${en.cleanupMissing} (1)`)
+  assert.equal(form.writes.length, 0)
+  await act(async () => declared.publish({ value: { providers: { p: { models: [{ id: retired.model }] } } } }))
+  assert.equal(ui.button(en.cleanupConfirm.replace('{count}', '1')), undefined)
+  await ui.click(`${en.cleanupMissing} (1)`)
+  assert.equal(form.writes.length, 0)
+  await ui.click(en.cleanupConfirm.replace('{count}', '1'))
+  assert.deepEqual(form.writes, [mutation('rules', [retired])])
+})
+
+test('a rescan cancels the confirmation even when the set comes back the same', async t => {
+  // The scan hides the stale set while it runs; restoring it must not restore
+  // the old authorization to delete it.
+  const retired = { ...rule, model: 'gpt-5-retired' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, retired] })
+  const ui = await mount(t, { form, declared })
+  await ui.click(`${en.cleanupMissing} (1)`)
+  await ui.click(en.scan)
+  assert.equal(ui.button(en.cleanupConfirm.replace('{count}', '1')), undefined)
+  await ui.click(`${en.cleanupMissing} (1)`)
+  assert.equal(form.writes.length, 0)
+})
+
+test('a save elsewhere cancels the confirmation', async t => {
+  // The confirmation covers rule content, not just a route set and a revision
+  // a host may omit: editing a candidate's threshold asks for a fresh look.
+  const retired = { ...rule, model: 'gpt-5-retired' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, retired] })
+  const ui = await mount(t, { form, declared })
+  await ui.click(`${en.cleanupMissing} (1)`)
+  await act(async () => form.publish({ value: { ...normal, rules: [rule, { ...retired, surchargeAtTokens: 300000 }] } }))
+  assert.equal(ui.button(en.cleanupConfirm.replace('{count}', '1')), undefined)
+  await ui.click(`${en.cleanupMissing} (1)`)
+  assert.equal(form.writes.length, 0)
+})
+
+test('names the rules and summary routes the confirmation would drop', async t => {
+  // A removed rule can also take its custom summary destination with it, which
+  // changes where compaction history is sent; say so before the second click.
+  const retired = { ...rule, model: 'gpt-5-retired', summaryTarget: { provider: 'cheap', model: 'small' } }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, retired] })
+  const ui = await mount(t, { form, declared })
+  await ui.click(`${en.cleanupMissing} (1)`)
+  const text = ui.text()
+  assert.ok(text.includes(en.cleanupPreview.replace('{rules}', 'p/gpt-5-retired')))
+  assert.ok(text.includes(en.cleanupRoutes.replace('{routes}', 'p/gpt-5-retired → cheap/small')))
+})
+
+test('the five-second deadline is checked when the second click lands', async t => {
+  // The timer only updates the button; deleting must also compare the clock, so
+  // a delayed timer cannot let an expired confirmation through.
+  const retired = { ...rule, model: 'gpt-5-retired' }
+  const declared = formStore({ providers: { p: { models: [{ id: rule.model }] } } })
+  const form = formStore({ ...normal, rules: [rule, retired] })
+  const ui = await mount(t, { form, declared })
+  await ui.click(`${en.cleanupMissing} (1)`)
+  const realNow = Date.now
+  Date.now = () => realNow() + 6000
+  try {
+    await ui.click(en.cleanupConfirm.replace('{count}', '1'))
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(form.writes.length, 0)
+})
+
 test('turns every rule on or off from one switch and reports the enabled count', async t => {
   const off = { ...rule, model: 'gpt-6-luna', enabled: false }
   const form = formStore({ ...normal, rules: [rule, off] })

@@ -33,6 +33,12 @@ window.__ModuleLoader__.load({
       "enableAll": "全部启用",
       "disableAll": "全部停用",
       "rulesSummary": "已启用 {on}/{total}",
+      "cleanupMissing": "清理失效规则",
+      "cleanupConfirm": "确认清理 {count} 条？",
+      "cleanupDone": "已清理 {count} 条失效规则。",
+      "cleanupUnavailable": "配置列表为空或读取不到，或实时目录不可用、尚未读取完或读取失败，暂时无法判断哪些规则失效。",
+      "cleanupPreview": "将删除这些规则：{rules}",
+      "cleanupRoutes": "这些规则的自定义摘要路由也会一并移除，摘要会改用会话自身的路由：{routes}",
       "addTitle": "一键添加",
       "addHint": "按模型家族预填建议阈值。新增规则默认启用；预填的阈值只是建议值，请按具体服务商的定价核对后调整。",
       "addFamily": "预填 {family} 规则",
@@ -117,6 +123,12 @@ window.__ModuleLoader__.load({
       "enableAll": "Enable all",
       "disableAll": "Disable all",
       "rulesSummary": "{on}/{total} enabled",
+      "cleanupMissing": "Clean up stale rules",
+      "cleanupConfirm": "Remove {count} stale rules?",
+      "cleanupDone": "Removed {count} stale rules.",
+      "cleanupUnavailable": "The configured model list is empty or unavailable, or the live catalog is unavailable, still loading or has failed, so stale rules cannot be identified.",
+      "cleanupPreview": "These rules will be removed: {rules}",
+      "cleanupRoutes": "Their custom summary routes are removed too, so summaries go to the session's own route: {routes}",
       "addTitle": "Quick add",
       "addHint": "Prefill suggested family thresholds. New rules start enabled; the prefilled threshold is only a suggestion, so check the price for the specific provider.",
       "addFamily": "Prefill {family} rules",
@@ -188,6 +200,10 @@ window.__ModuleLoader__.load({
     const EMPTY_SNAPSHOT: FormSnapshot = { status: 'unavailable', writable: false }
     const NO_SUBSCRIBE = () => () => {}
     const ruleKey = ({ provider, model }: { provider: string, model: string }) => JSON.stringify([provider, model])
+    /** A rule's identity as the runtime normalizes it: provider and model trimmed. */
+    const ruleIdentity = ({ provider, model }: { provider: string, model: string }) => ({
+      provider: provider.trim(), model: model.trim(),
+    })
 
     function formatTokens(value: number) {
       if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`
@@ -633,11 +649,13 @@ window.__ModuleLoader__.load({
       return rows
     }
 
-    function useCatalog(ctx: ClientContext): [CatalogState, () => Promise<void>] {
+    function useCatalog(ctx: ClientContext): [CatalogState, () => Promise<void>, number] {
       const [catalog, setCatalog] = React.useState<CatalogState>({ status: 'loading', groups: [], failures: [] })
+      const [generation, setGeneration] = React.useState(0)
       const version = React.useRef(0)
       const reload = React.useCallback(async () => {
         const current = ++version.current
+        setGeneration(value => value + 1)
         setCatalog(value => ({ ...value, status: 'loading' }))
         const result = await loadCatalog(ctx)
         if (current === version.current) setCatalog({ status: 'ready', ...result })
@@ -646,7 +664,7 @@ window.__ModuleLoader__.load({
         void reload()
         return () => { version.current += 1 }
       }, [reload])
-      return [catalog, reload]
+      return [catalog, reload, generation]
     }
 
     function Panel({ t, ctx, form }: PanelProps): React.ReactElement {
@@ -654,15 +672,66 @@ window.__ModuleLoader__.load({
       const [store, storedSnapshot] = useNamespaceForm(form === undefined ? forms : undefined, NAMESPACES)
       const [, declared] = useNamespaceForm(forms, PROVIDER_NAMESPACES)
       const snapshot: FormSnapshot = form?.state ?? storedSnapshot
-      const [catalog, reloadCatalog] = useCatalog(ctx)
+      const [catalog, reloadCatalog, catalogGeneration] = useCatalog(ctx)
       const [notice, setNotice] = React.useState<string | null>(null)
       const [writeStatus, setWriteStatus] = React.useState<WriteStatus>(null)
       const writeInFlight = React.useRef(false)
       const [draft, setDraft] = React.useState({ provider: '', model: '', threshold: '' })
+      // The rule set and evidence the first click confirmed. A confirmation
+      // nobody answers must not stay armed, and one the panel has outgrown must
+      // not authorize a removal the reader never saw.
+      const [cleanupArmed, setCleanupArmed] = React.useState<{ signature: string, basis: string, expiresAt: number } | null>(null)
+      React.useEffect(() => {
+        if (cleanupArmed === null) return
+        const timer = setTimeout(() => setCleanupArmed(null), 5000)
+        return () => clearTimeout(timer)
+      }, [cleanupArmed])
       const rows = React.useMemo(() => mergeCatalog(declared.value?.providers, catalog), [declared.value, catalog])
       const rules: ClientRule[] = snapshot.value?.rules ?? []
       const onCount = rules.filter(entry => entry.enabled !== false).length
       const allOn = rules.length > 0 && onCount === rules.length
+      // The panel lists a route when either the configuration or the live
+      // catalog names it: the catalog can list a model the configuration does
+      // not. A source that has not answered cannot be read as "no such route".
+      const providers = declared.value?.providers ?? {}
+      const modelListReady = declared.status === 'ready'
+        && Object.values(providers).some(profile => (profile?.models?.length ?? 0) > 0)
+      const catalogAnswered = catalog.status === 'ready' && !catalog.failed && !catalog.unavailable
+      // Only a provider ID maps to a rule; a display name may not. A failure
+      // that carries no ID cannot say which rules it might have covered, so
+      // every one of them stays until the catalog answers.
+      const unresolvedCatalogFailure = catalog.failures.some(failure => (
+        typeof failure.id !== 'string' || failure.id.length === 0
+      ))
+      const cleanupReady = modelListReady && catalogAnswered && !unresolvedCatalogFailure
+      const knownRoutes = new Set([...rows.values()].map(entry => ruleKey(ruleIdentity(entry))))
+      const unknownProviders = new Set(catalog.failures.map(failure => failure.id))
+      /** Rules whose route neither configured nor live models name. */
+      const staleRules = cleanupReady
+        ? rules.filter(entry => {
+            const identity = ruleIdentity(entry)
+            return !knownRoutes.has(ruleKey(identity)) && !unknownProviders.has(identity.provider)
+          })
+        : []
+      const staleSignature = JSON.stringify(staleRules.map(entry => ruleKey(ruleIdentity(entry))))
+      // Any new rule content, declaration, catalog scan or save makes the old
+      // confirmation stale, even if the rule set returns to the same shape.
+      const cleanupBasis = JSON.stringify([
+        snapshot.revision ?? -1, declared.revision ?? -1, catalogGeneration, cleanupReady, rules,
+      ])
+      const cleanupConfirmed = cleanupArmed !== null
+        && cleanupArmed.signature === staleSignature
+        && cleanupArmed.basis === cleanupBasis
+        && cleanupArmed.expiresAt > Date.now()
+      const staleLabels = staleRules.map(entry => `${entry.provider}/${entry.model}`)
+      // Removing a rule also drops its own summary route, which may send the
+      // compaction request (history and tools included) somewhere else.
+      const lostSummaryRoutes = staleRules.flatMap(entry => entry.summaryTarget === undefined || entry.summaryTarget === null
+        ? []
+        : [`${entry.provider}/${entry.model} → ${entry.summaryTarget.provider}/${entry.summaryTarget.model}`])
+      React.useEffect(() => {
+        setCleanupArmed(null)
+      }, [cleanupBasis, staleSignature])
       const enabled = snapshot.value?.enabled !== false
       const enforceLine = snapshot.value?.enforceLine !== false
       const showSummaryRoute = snapshot.value?.showSummaryRoute !== false
@@ -698,6 +767,28 @@ window.__ModuleLoader__.load({
           writeInFlight.current = false
           setWriteStatus(status)
         }
+      }
+
+      /**
+       * Remove the rules neither model source lists.
+       *
+       * The first click arms the button for the exact set and saved version it
+       * displayed; the second removes that set, because a rule carries a
+       * threshold that is not recoverable from the panel and nothing else
+       * records what was deleted.
+       */
+      async function cleanupStale() {
+        if (disabled || staleRules.length === 0) return
+        const now = Date.now()
+        if (!cleanupConfirmed || cleanupArmed === null || cleanupArmed.expiresAt <= now) {
+          setCleanupArmed({ signature: staleSignature, basis: cleanupBasis, expiresAt: now + 5000 })
+          return
+        }
+        setCleanupArmed(null)
+        const stale = new Set(staleRules.map(entry => ruleKey(ruleIdentity(entry))))
+        const remaining = rules.filter(entry => !stale.has(ruleKey(ruleIdentity(entry))))
+        const accepted = await write('rules', remaining)
+        if (accepted) setNotice(t('cleanupDone').replace('{count}', String(rules.length - remaining.length)))
       }
 
       const existing = new Set(rules.map(ruleKey))
@@ -784,7 +875,22 @@ window.__ModuleLoader__.load({
               type: 'button', disabled, style: styles.button,
               onClick: () => write('rules', rules.map(entry => ({ ...entry, enabled: !allOn }))),
             }, t(allOn ? 'disableAll' : 'enableAll')),
+            // Two-step, with the count in the label so the first click already
+            // says what the second one would remove.
+            rules.length === 0 ? null : h('button', {
+              type: 'button', disabled: disabled || staleRules.length === 0,
+              style: cleanupConfirmed ? { ...styles.button, ...styles.danger } : styles.button,
+              onClick: cleanupStale,
+            }, cleanupConfirmed
+              ? t('cleanupConfirm').replace('{count}', String(staleRules.length))
+              : `${t('cleanupMissing')} (${staleRules.length})`),
           ),
+          cleanupConfirmed ? h('p', { style: styles.intro },
+            t('cleanupPreview').replace('{rules}', staleLabels.join(', '))) : null,
+          cleanupConfirmed && lostSummaryRoutes.length > 0 ? h('p', { style: styles.intro },
+            t('cleanupRoutes').replace('{routes}', lostSummaryRoutes.join(', '))) : null,
+          rules.length === 0 || cleanupReady ? null
+            : h('p', { style: styles.intro }, t('cleanupUnavailable')),
           rules.length === 0 ? h('p', { style: styles.empty }, t('rulesEmpty')) :
             h('table', { style: styles.table },
               h('thead', null, h('tr', null, ...['colProvider', 'colModel', 'colLine', 'cap', 'colStatus', 'colActions']
