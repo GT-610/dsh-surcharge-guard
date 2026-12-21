@@ -7,14 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 - Add a cleanup action to the rules table. **Clean up stale rules (N)** / 清理失效规则 (N) removes the
-  rules whose provider and model neither the configured model list nor the live catalog names: the
-  catalog can list a model the configuration does not, and that route is still callable. The count
-  names what the button would remove; one click arms it for exactly that set, the second performs the
-  removal, and a change to the set or five seconds disarms it. It waits while the configured list is
-  empty or unreadable, or while the live catalog is still loading or has failed, so a half-loaded page
-  cannot offer to wipe rules whose route it has not seen yet. Surviving rules keep their enabled flag,
-  threshold and summary route; the removed thresholds are not recoverable from the page, which is what
-  the confirmation is for.
+  rules whose provider and model neither the configured model list nor the live catalog lists. The
+  count names what the button would remove; one click arms it for exactly that set and saved version,
+  the second performs the removal, and any save, declaration change, catalog scan or five seconds
+  disarms it. It waits until the configured list and a live catalog have both answered, and a catalog
+  failure that names no provider suspends it, so a half-loaded page cannot offer to wipe rules whose
+  route it has not seen yet. This is listing evidence, not proof that the Host refuses an unlisted
+  route: a manually added rule can name a model neither source lists, and such rules are what the
+  action targets. Surviving rules keep their enabled flag, threshold and summary route; the removed
+  thresholds are not recoverable from the page, which is what the confirmation is for.
 
 ## [0.1.1] - 2026-12-15
 

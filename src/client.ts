@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
       "cleanupMissing": "清理失效规则",
       "cleanupConfirm": "确认清理 {count} 条？",
       "cleanupDone": "已清理 {count} 条失效规则。",
-      "cleanupUnavailable": "配置列表为空或读取不到，或实时目录仍在读取或读取失败，暂时无法判断哪些规则失效。",
+      "cleanupUnavailable": "配置列表为空或读取不到，或实时目录不可用、尚未读取完或读取失败，暂时无法判断哪些规则失效。",
       "addTitle": "一键添加",
       "addHint": "按模型家族预填建议阈值。新增规则默认启用；预填的阈值只是建议值，请按具体服务商的定价核对后调整。",
       "addFamily": "预填 {family} 规则",
@@ -124,7 +124,7 @@ window.__ModuleLoader__.load({
       "cleanupMissing": "Clean up stale rules",
       "cleanupConfirm": "Remove {count} stale rules?",
       "cleanupDone": "Removed {count} stale rules.",
-      "cleanupUnavailable": "The configured model list is empty or unavailable, or the live catalog is still loading or has failed, so stale rules cannot be identified.",
+      "cleanupUnavailable": "The configured model list is empty or unavailable, or the live catalog is unavailable, still loading or has failed, so stale rules cannot be identified.",
       "addTitle": "Quick add",
       "addHint": "Prefill suggested family thresholds. New rules start enabled; the prefilled threshold is only a suggestion, so check the price for the specific provider.",
       "addFamily": "Prefill {family} rules",
@@ -645,11 +645,13 @@ window.__ModuleLoader__.load({
       return rows
     }
 
-    function useCatalog(ctx: ClientContext): [CatalogState, () => Promise<void>] {
+    function useCatalog(ctx: ClientContext): [CatalogState, () => Promise<void>, number] {
       const [catalog, setCatalog] = React.useState<CatalogState>({ status: 'loading', groups: [], failures: [] })
+      const [generation, setGeneration] = React.useState(0)
       const version = React.useRef(0)
       const reload = React.useCallback(async () => {
         const current = ++version.current
+        setGeneration(value => value + 1)
         setCatalog(value => ({ ...value, status: 'loading' }))
         const result = await loadCatalog(ctx)
         if (current === version.current) setCatalog({ status: 'ready', ...result })
@@ -658,7 +660,7 @@ window.__ModuleLoader__.load({
         void reload()
         return () => { version.current += 1 }
       }, [reload])
-      return [catalog, reload]
+      return [catalog, reload, generation]
     }
 
     function Panel({ t, ctx, form }: PanelProps): React.ReactElement {
@@ -666,15 +668,15 @@ window.__ModuleLoader__.load({
       const [store, storedSnapshot] = useNamespaceForm(form === undefined ? forms : undefined, NAMESPACES)
       const [, declared] = useNamespaceForm(forms, PROVIDER_NAMESPACES)
       const snapshot: FormSnapshot = form?.state ?? storedSnapshot
-      const [catalog, reloadCatalog] = useCatalog(ctx)
+      const [catalog, reloadCatalog, catalogGeneration] = useCatalog(ctx)
       const [notice, setNotice] = React.useState<string | null>(null)
       const [writeStatus, setWriteStatus] = React.useState<WriteStatus>(null)
       const writeInFlight = React.useRef(false)
       const [draft, setDraft] = React.useState({ provider: '', model: '', threshold: '' })
-      // The signature of the rule set the first click confirmed. A confirmation
-      // nobody answers must not stay armed, and one the rules have outgrown must
+      // The rule set and evidence the first click confirmed. A confirmation
+      // nobody answers must not stay armed, and one the panel has outgrown must
       // not authorize a removal the reader never saw.
-      const [cleanupArmed, setCleanupArmed] = React.useState<string | null>(null)
+      const [cleanupArmed, setCleanupArmed] = React.useState<{ signature: string, basis: string } | null>(null)
       React.useEffect(() => {
         if (cleanupArmed === null) return
         const timer = setTimeout(() => setCleanupArmed(null), 5000)
@@ -684,17 +686,21 @@ window.__ModuleLoader__.load({
       const rules: ClientRule[] = snapshot.value?.rules ?? []
       const onCount = rules.filter(entry => entry.enabled !== false).length
       const allOn = rules.length > 0 && onCount === rules.length
-      // A route is callable when either the configuration or the live catalog
-      // names it: the catalog can list a model the configuration does not, and
-      // such a rule still guards a real request. Neither source may contradict
-      // the other by omission while it is still loading or has failed.
+      // The panel lists a route when either the configuration or the live
+      // catalog names it: the catalog can list a model the configuration does
+      // not. A source that has not answered cannot be read as "no such route".
       const providers = declared.value?.providers ?? {}
       const modelListReady = declared.status === 'ready'
         && Object.values(providers).some(profile => (profile?.models?.length ?? 0) > 0)
-      const catalogReady = catalog.status === 'ready' && !catalog.failed
-      const cleanupReady = modelListReady && catalogReady
+      const catalogAnswered = catalog.status === 'ready' && !catalog.failed && !catalog.unavailable
+      // A failure that names no provider cannot be mapped to the rules it might
+      // have covered, so every one of them stays until the catalog answers.
+      const unresolvedCatalogFailure = catalog.failures.some(failure => !failure.id && !failure.name)
+      const cleanupReady = modelListReady && catalogAnswered && !unresolvedCatalogFailure
       const knownRoutes = new Set([...rows.values()].map(entry => ruleKey(ruleIdentity(entry))))
-      const unknownProviders = new Set(catalog.failures.map(failure => failure.id))
+      const unknownProviders = new Set(catalog.failures.flatMap(failure => (
+        [failure.id, failure.name].filter((name): name is string => typeof name === 'string' && name.length > 0)
+      )))
       /** Rules whose route neither configured nor live models name. */
       const staleRules = cleanupReady
         ? rules.filter(entry => {
@@ -703,7 +709,17 @@ window.__ModuleLoader__.load({
           })
         : []
       const staleSignature = JSON.stringify(staleRules.map(entry => ruleKey(ruleIdentity(entry))))
-      const cleanupConfirmed = cleanupArmed !== null && cleanupArmed === staleSignature
+      // Any new save, declaration change or catalog scan makes the old
+      // confirmation stale, even if the rule set returns to the same shape.
+      const cleanupBasis = JSON.stringify([
+        snapshot.revision ?? -1, declared.revision ?? -1, catalogGeneration, cleanupReady,
+      ])
+      const cleanupConfirmed = cleanupArmed !== null
+        && cleanupArmed.signature === staleSignature
+        && cleanupArmed.basis === cleanupBasis
+      React.useEffect(() => {
+        setCleanupArmed(null)
+      }, [cleanupBasis, staleSignature])
       const enabled = snapshot.value?.enabled !== false
       const enforceLine = snapshot.value?.enforceLine !== false
       const showSummaryRoute = snapshot.value?.showSummaryRoute !== false
@@ -742,16 +758,17 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Remove the rules no reachable route names.
+       * Remove the rules neither model source lists.
        *
-       * The first click arms the button for the exact set it displayed; the
-       * second removes that set, because a rule carries a threshold that is not
-       * recoverable from the panel and nothing else records what was deleted.
+       * The first click arms the button for the exact set and saved version it
+       * displayed; the second removes that set, because a rule carries a
+       * threshold that is not recoverable from the panel and nothing else
+       * records what was deleted.
        */
       async function cleanupStale() {
         if (disabled || staleRules.length === 0) return
-        if (cleanupArmed !== staleSignature) {
-          setCleanupArmed(staleSignature)
+        if (!cleanupConfirmed) {
+          setCleanupArmed({ signature: staleSignature, basis: cleanupBasis })
           return
         }
         setCleanupArmed(null)
