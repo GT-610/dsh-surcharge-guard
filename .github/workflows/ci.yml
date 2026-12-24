@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # No `version` input on purpose: the action reads `packageManager` from
+      # package.json, which pins pnpm exactly.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          # The floor `engines.node` names, so a regression below it fails here.
+          node-version: 22.19.0
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # `check` runs the typecheck, the sucrase build, syntax checks, the locale
+      # check and the tests. No installed DSH is present here, so the
+      # installed-host suite skips itself.
+      - name: Check
+        run: pnpm check
+
+      # DSH loads the committed `index.js`, `logic.js` and `client.js`, so a
+      # fresh build must not change them. `-N` records a newly emitted artifact
+      # that a plain worktree diff would leave invisible; the diff is against
+      # HEAD so a removed artifact still counts.
+      - name: Committed artifacts are current
+        run: |
+          git add -N index.js logic.js client.js
+          git diff --exit-code HEAD -- index.js logic.js client.js
+
+  # The plugin promises the same source and artifacts on two DSH releases. The
+  # job above builds and tests the 0.3 line from the committed pins; this one
+  # installs 0.4.0-alpha.1 and points the installed-host suite at it, where the
+  # model catalog moved to `remote:models` and Basic compaction looks up the
+  # summary output cap through `llm.resolveModelInfo`.
+  compat:
+    name: DSH 0.4.0 channel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          # Both supported lines run on Node 24 in the installed shell.
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Install DSH 0.4.0-alpha.1
+        run: |
+          dir="$RUNNER_TEMP/dsh-0.4.0-alpha.1"
+          npm install --prefix "$dir" --ignore-scripts --no-save --no-audit --no-fund @deepseek-ai/dsh@0.4.0-alpha.1
+          echo "DSH_INSTALL_DIR=$dir/node_modules/@deepseek-ai/dsh" >> "$GITHUB_ENV"
+
+      # `check` includes the installed-host suite; with DSH_INSTALL_DIR set it
+      # exercises the real 0.4 packages instead of skipping.
+      - name: Check on DSH 0.4.0-alpha.1
+        run: pnpm check

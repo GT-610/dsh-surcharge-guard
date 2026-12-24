@@ -1,0 +1,75 @@
+name: Publish
+
+# A tag push is the release signal: `v0.2.0` publishes `package.json`'s 0.2.0.
+# The tag and the manifest are checked against each other before anything
+# leaves the runner, and a version npm already has is a no-op rather than a
+# failure, so re-running a half-finished release is safe.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Trusted publishing: npm exchanges this for a short-lived publish token,
+      # so the repository stores no NPM_TOKEN at all.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # Reads `packageManager`, which pins pnpm exactly, for the same reason
+      # `ci.yml` does.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+
+      # Trusted publishing needs npm >= 11.5.1; Node 22.19 bundles npm 10.
+      # `setup-node`'s `registry-url` is deliberately not set: it writes an
+      # `.npmrc` with an empty `_authToken` placeholder, which npm reports as a
+      # missing credential before it ever reaches the OIDC exchange.
+      - name: npm with trusted-publishing support
+        run: npm install -g npm@^11
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Tag matches package.json
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(node -p 'require("./package.json").version')"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json $version"
+            exit 1
+          fi
+
+      - name: Already published?
+        id: registry
+        run: |
+          name="$(node -p 'require("./package.json").name')"
+          version="$(node -p 'require("./package.json").version')"
+          if npm view "$name@$version" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "$name@$version is already on npm; nothing to publish."
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # `prepublishOnly` runs `pnpm check`, so a tag that fails the typecheck,
+      # tests, locale check or committed artifacts never reaches the registry.
+      - name: Publish
+        if: steps.registry.outputs.found == 'false'
+        run: npm publish --provenance --access public --registry https://registry.npmjs.org
