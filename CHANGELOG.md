@@ -6,6 +6,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- Support DSH `0.4.0-alpha.1` from the same source and built files. 0.4 renamed the
+  Cordis associated service key from `remote.models` to `remote:models`; the model
+  catalog reader tries the new key first and still falls back to the dotted key of
+  0.3. 0.4's summary path also sizes the summary output cap through
+  `llm.resolveModelInfo`, so the installed-host suite's offline doubles now supply
+  that lookup and `agent.model.current()`; the suite passes on both `0.3.0-rc.5`
+  and `0.4.0-alpha.1`.
+- Supported DSH is now `>=0.3.0-rc.5 <0.5.0-0` in `engines.dsh`. The
+  `@deepseek-ai/dsh-session` peer range is
+  `>=0.3.0-rc.5 <0.4.0-0 || >=0.4.0-0 <0.5.0-0`, because npm's default peer
+  matching excludes a prerelease unless the comparator set names one in the same
+  version tuple; the engine matcher includes prereleases. The 0.2 line is dropped,
+  the floor is the latest 0.3 release, and the manifest also caps the line after
+  0.4. The dev pin and lockfile are built against `0.3.0-rc.5`.
+- Drop the 0.2-only compatibility shims. The compaction record writer comes only
+  from `@deepseek-ai/dsh-session-store` (no `@deepseek-ai/dsh-session` fallback);
+  the model catalog is read only from the `models` Remote namespace (no
+  `session.modelCatalog`); and the installed-host suite creates a Session only
+  through the store split introduced in 0.3.
+- `pnpm-workspace.yaml` records the `0.3.0-rc.5` pins that pnpm 12's 24-hour
+  release-age gate would otherwise reject, so a frozen install accepts them.
 - Add a cleanup action to the rules table. **Clean up stale rules (N)** / 清理失效规则 (N) removes the
   rules whose provider and model neither the configured model list nor the live catalog lists. The
   count names what the button would remove; one click arms it for exactly that set and saved version,

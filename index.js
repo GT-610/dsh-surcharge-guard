@@ -8,21 +8,20 @@ import {
 /** Log-only record per finished compaction; the transcript row reads it. */
 const COMPACTION_RECORD = 'plugin:dsh-surcharge-guard/compaction'
 
-/** The record writer both session packages export under the same name. */
+/** The record writer the session store package exports. */
 
 
 
 
 
 /**
- * Packages that export `appendPluginRecord`, newest first.
+ * The package that exports `appendPluginRecord`.
  *
  * DSH 0.3.0 split the session packages: the writer moved from
- * `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`, and the
- * supported 0.2.2 line still exports it from the former. Both spell the same
- * call, so the first package that resolves and exports the function wins.
+ * `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`, which both
+ * supported lines (0.3 and 0.4) use.
  */
-const RECORD_WRITER_PACKAGES = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']
+const RECORD_WRITER_PACKAGE = '@deepseek-ai/dsh-session-store'
 
 /**
  * Cached `appendPluginRecord`, imported lazily.
@@ -44,33 +43,31 @@ async function appendCompactionRecord(ctx, session, data) {
 }
 
 /**
- * Load `appendPluginRecord` from the session package the Host itself uses.
+ * Load `appendPluginRecord` from the session store package the Host itself uses.
  *
- * A linked plugin may resolve its own copy of either session package, but that
- * copy brands `Session` differently and rejects this process's session
+ * A linked plugin may resolve its own copy of the session store package, but
+ * that copy brands `Session` differently and rejects this process's session
  * instance. Resolving from the Host installation anchor (`DSH_INSTALL_DIR`)
  * loads the same module instance the Host already holds, so the record is
  * accepted; a bare specifier remains the fallback when no anchor exists.
  *
- * @returns the first candidate package that resolves and exports the writer.
- * @throws when no candidate offers it.
+ * @returns the writer the session store package exports.
+ * @throws when the package does not resolve or exports no writer.
  */
 async function loadPluginRecordWriter() {
   const anchor = process.env.DSH_INSTALL_DIR
-  for (const specifier of RECORD_WRITER_PACKAGES) {
-    const writer = await loadRecordWriterFrom(specifier, anchor)
-    if (writer !== undefined) return writer
-  }
-  throw new Error(`appendPluginRecord is unavailable in ${RECORD_WRITER_PACKAGES.join(' or ')}`)
+  const writer = await loadRecordWriterFrom(RECORD_WRITER_PACKAGE, anchor)
+  if (writer !== undefined) return writer
+  throw new Error(`appendPluginRecord is unavailable in ${RECORD_WRITER_PACKAGE}`)
 }
 
 /**
- * Resolve one candidate package the way the Host holds it.
+ * Resolve the session store package the way the Host holds it.
  *
- * Both routes are attempted for every candidate, because which one can answer
- * depends on the line the Host runs: the anchor sees the installation's own
- * copy, while the bare specifier covers a plugin loaded beside a Host that put
- * the package within normal resolution.
+ * Both routes are attempted, because which one can answer depends on how the
+ * plugin is loaded: the anchor sees the installation's own copy, while the
+ * bare specifier covers a plugin loaded beside a Host that put the package
+ * within normal resolution.
  *
  * @param specifier - package name to import, without a subpath.
  * @param anchor - Host installation directory, when the runtime exposes one.
@@ -93,7 +90,7 @@ async function loadRecordWriterFrom(specifier, anchor) {
     const module = await import(specifier)
     if (typeof module.appendPluginRecord === 'function') return module.appendPluginRecord
   } catch {
-    // Not resolvable from the plugin either; the caller tries the next package.
+    // Not resolvable from the plugin either.
   }
   return undefined
 }
@@ -1064,4 +1061,3 @@ export function apply(ctx, rawConfig, hooks = {}) {
     guardTriggers.delete(id)
   })
 }
-
