@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.2.0] - 2026-12-24
+
 - Support DSH `0.4.0-alpha.1` from the same source and built files. 0.4 renamed the
   Cordis associated service key from `remote.models` to `remote:models`; the model
   catalog reader tries the new key first and still falls back to the dotted key of
