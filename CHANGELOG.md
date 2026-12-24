@@ -13,9 +13,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `llm.resolveModelInfo`, so the installed-host suite's offline doubles now supply
   that lookup and `agent.model.current()`; the suite passes on both `0.3.0-rc.5`
   and `0.4.0-alpha.1`.
-- Supported DSH is now `>=0.3.0-rc.5 <0.5.0-0`: the 0.2 line is dropped, the floor
-  is the latest 0.3 release, and the manifest also caps the line after 0.4. The dev
-  pin and lockfile are built against `0.3.0-rc.5`.
+- Supported DSH is now `>=0.3.0-rc.5 <0.5.0-0` in `engines.dsh`. The
+  `@deepseek-ai/dsh-session` peer range is
+  `>=0.3.0-rc.5 <0.4.0-0 || >=0.4.0-0 <0.5.0-0`, because npm's default peer
+  matching excludes a prerelease unless the comparator set names one in the same
+  version tuple; the engine matcher includes prereleases. The 0.2 line is dropped,
+  the floor is the latest 0.3 release, and the manifest also caps the line after
+  0.4. The dev pin and lockfile are built against `0.3.0-rc.5`.
 - Drop the 0.2-only compatibility shims. The compaction record writer comes only
   from `@deepseek-ai/dsh-session-store` (no `@deepseek-ai/dsh-session` fallback);
   the model catalog is read only from the `models` Remote namespace (no
