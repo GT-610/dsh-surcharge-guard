@@ -587,18 +587,16 @@ window.__ModuleLoader__.load({
     /**
      * The catalog call this Client runtime exposes, or undefined when none does.
      *
-     * DSH 0.3.0 moved the deployment catalog to the `models` Remote namespace
-     * and removed `session.modelCatalog`; the supported 0.2.2 line still serves
-     * it from the session namespace. Both answer the same
-     * `{ ok, value: { groups, failures } }`, so one reader covers either Host.
+     * The catalog lives in the `models` Remote namespace. DSH 0.4 renamed the
+     * associated service key to `remote:models`; DSH 0.3 exposes the same
+     * service under `remote.models`. Both answer the same
+     * `{ ok, value: { groups, failures } }`, so try the new key, then the
+     * current-line one.
      */
     function catalogReader(ctx) {
-      const models = getOptional(ctx, 'remote.models')
-      if (typeof models?.catalog === 'function') return () => models.catalog()
-      for (const key of ['remote.session', 'remote']) {
-        const candidate = getOptional(ctx, key)
-        const session = (candidate?.session ?? candidate)
-        if (typeof session?.modelCatalog === 'function') return () => session.modelCatalog()
+      for (const key of ['remote:models', 'remote.models']) {
+        const models = getOptional(ctx, key)
+        if (typeof models?.catalog === 'function') return () => models.catalog()
       }
       return undefined
     }

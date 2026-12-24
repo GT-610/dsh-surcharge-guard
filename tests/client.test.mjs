@@ -58,7 +58,7 @@ function formStore(value, { writable = true, status = 'ready', refusal = false, 
 }
 
 async function mount(t, { form = formStore(normal), page = false, bare, declared, unavailable = false,
-  modelCatalog = async () => groups, catalogMissing = false, catalogNamespace = 'session', legacyCatalog } = {}) {
+  modelCatalog = async () => groups, catalogMissing = false, catalogKey = 'remote:models' } = {}) {
   const unserved = { getSnapshot: () => absent, subscribe: () => () => {} }
   let component
   let nodeRenderer
@@ -94,14 +94,11 @@ async function mount(t, { form = formStore(normal), page = false, bare, declared
       },
     },
     get(key) {
-      // DSH 0.3.0 serves the catalog from `remote.models`; the older line from
-      // `remote.session`. A mount names the one its Host would expose, and can
-      // keep the other namespace present to prove which one is consulted.
-      if (key === 'remote.models') return catalogMissing || catalogNamespace !== 'models' ? undefined : { catalog: modelCatalog }
-      if (key === 'remote.session') {
-        if (catalogMissing) return undefined
-        if (catalogNamespace === 'session') return { modelCatalog }
-        return legacyCatalog === undefined ? undefined : { modelCatalog: legacyCatalog }
+      // DSH 0.4 serves the catalog from the `remote:models` associated service
+      // key; 0.3 uses `remote.models` for the same service. A mount names the
+      // key its Host serves, leaving the other one absent.
+      if (key === 'remote:models' || key === 'remote.models') {
+        return catalogMissing || key !== catalogKey ? undefined : { catalog: modelCatalog }
       }
       if (key === 'configForms') {
         return { get(id) {
@@ -467,21 +464,20 @@ test('separates empty catalog from API errors, and does not discard declared mod
   assert.ok(empty.text().includes(en.noModels))
 })
 
-test('reads the catalog from the models namespace, which wins over the session one', async t => {
-  // A Host that still exposes `session.modelCatalog` beside the newer
-  // namespace: the newer call is the one the panel trusts.
-  const legacy = async () => ({ ok: false, error: { message: 'stale namespace' } })
+test('reads the catalog from the 0.4 colon key and the 0.3 dotted key', async t => {
   const target = { provider: 'p', model: 'gpt-6-luna' }
-  const ui = await mount(t, {
-    catalogNamespace: 'models', legacyCatalog: legacy,
-    form: formStore({ ...normal, rules: [{ ...rule, summaryTarget: target }] }),
-  })
-  assert.equal(ui.text().includes(en.loadFailed), false)
-  assert.equal(ui.button(familyLabel(1)).props.disabled, false)
-  // The reasoning levels travel with the same answer.
-  const effortLabel = `${en.summaryEffort} ${target.provider}/${target.model}`
-  const shown = ui.root.root.findByProps({ 'aria-label': effortLabel }).findAllByType('option')
-  assert.deepEqual(shown.map(node => node.props.value), ['', 'off', 'low', 'high'])
+  for (const catalogKey of ['remote:models', 'remote.models']) {
+    const ui = await mount(t, {
+      catalogKey,
+      form: formStore({ ...normal, rules: [{ ...rule, summaryTarget: target }] }),
+    })
+    assert.equal(ui.text().includes(en.loadFailed), false)
+    assert.equal(ui.button(familyLabel(1)).props.disabled, false)
+    // The reasoning levels travel with the same answer.
+    const effortLabel = `${en.summaryEffort} ${target.provider}/${target.model}`
+    const shown = ui.root.root.findByProps({ 'aria-label': effortLabel }).findAllByType('option')
+    assert.deepEqual(shown.map(node => node.props.value), ['', 'off', 'low', 'high'])
+  }
 })
 
 test('merges live and late-loaded declarations without duplicate rules or false dormant labels', async t => {

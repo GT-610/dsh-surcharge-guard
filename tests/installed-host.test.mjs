@@ -7,23 +7,14 @@ import * as guard from '../index.js'
 const install = process.env.DSH_INSTALL_DIR
 const useInstalled = Boolean(install) && (process.versions.electron !== undefined || !install.includes('.asar'))
 
-/** Load one package from the installation, or undefined when that line has no such package. */
-async function loadOptional(load, name) {
-  try {
-    return await load(name)
-  } catch {
-    return undefined
-  }
-}
-
 /**
- * Create one store-owned Session on either supported DSH line.
+ * Create one store-owned Session on a supported DSH line.
  *
  * 0.3.0 split the store out of `@deepseek-ai/dsh-session` and replaced
  * `SessionStore.create()` with Session-data ownership: data comes from
  * `ctx.sessionData`, is prepared into the store, flushed, entered, and
- * announced. 0.2.2 still creates through the store itself. Both leave a
- * published Session, which the transcript-row listener requires.
+ * announced. That leaves a published Session, which the transcript-row
+ * listener requires.
  *
  * @param load - installation-anchored package loader.
  * @param ctx - the test's Cordis context.
@@ -32,18 +23,13 @@ async function loadOptional(load, name) {
  */
 async function openSession(load, ctx, id) {
   const { SessionId } = await load('dsh-session')
-  const split = await loadOptional(load, 'dsh-session-store')
-  if (split === undefined) {
-    const { SessionStore } = await load('dsh-session')
-    return new SessionStore(ctx).create(SessionId(id))
-  }
   const { default: Persisted } = await load('dsh-session-data-persisted')
   const { SessionProjectionRegistry } = await load('dsh-session-projection')
   await ctx.plugin(Persisted)
   // 0.3.0's Basic backend registers an answered-route projection at
   // construction, so the registry that owns projections must be mounted.
   await ctx.plugin(SessionProjectionRegistry)
-  const { default: SessionStore } = split
+  const { default: SessionStore } = await load('dsh-session-store')
   const store = new SessionStore(ctx)
   const data = await ctx.sessionData.create(SessionId(id), { cwd: process.cwd() }, { mode: 'create' })
   const session = store.prepare(data, { mode: 'create' })
@@ -90,7 +76,7 @@ async function run({ maxAttempts = 1, stubSummarizer = true, anchor } = {}) {
   // and the transcript-row listener depends on that publication.
   const session = await openSession(load, ctx, id)
   const route = { provider: 'offline', model: 'guarded' }
-  const agent = { id: session.id, ctx, session, options: route }
+  const agent = { id: session.id, ctx, session, options: route, model: { current: () => route } }
   const signal = new AbortController().signal
   const summaries = []
   const streams = []
@@ -126,6 +112,11 @@ async function run({ maxAttempts = 1, stubSummarizer = true, anchor } = {}) {
       }
       return config
     }
+    /**
+     * DSH 0.4 fits the summary output cap through this lookup before calling
+     * the model; an unknown capacity leaves the configured cap untouched.
+     */
+    async resolveModelInfo() { return {} }
     // Dispatch the real waterfall so the guard's compaction reroute is part of
     // the call, exactly as it is on the host.
     stream(options) { return this.ctx.waterfall(this, 'llm/stream', options, () => reply(options)) }
