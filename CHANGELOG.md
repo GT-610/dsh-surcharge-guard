@@ -6,7 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
+_Nothing yet._
+
+## [0.2.1] - 2026-12-28
 
 - The compat CI target is now DSH `0.4.0-rc.1` (Cordis 4.3). The alpha.1 → rc.1
   upgrade guides touch no surface this plugin uses, so the sources and committed
