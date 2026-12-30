@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [0.2.2] - 2026-12-30
+
 ### Changed
 
 - Supported DSH is now `>=0.4.0-rc.1 <0.5.0-0`: the 0.3 line and its
