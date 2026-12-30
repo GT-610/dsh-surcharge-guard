@@ -6,9 +6,9 @@ Set a long-context surcharge threshold per provider and model in DeepSeek Harnes
 
 ## Installation
 
-Supports DSH `0.3.0-rc.5` through `0.4.1-alpha.1`; building and testing need Node.js `>= 22.19.0`.
+Supports DSH `0.4.0-rc.1` through `0.4.1-alpha.1`; earlier releases (including the 0.3 line) are no longer supported, and building and testing need Node.js `>= 22.19.0`.
 
-The DSH support window starts at the current line's last RC and reaches the newest build of the next line: today that is the 0.3 line (`0.3.0-rc.5` and later 0.3 releases) and the newest 0.4 build (`0.4.1-alpha.1`), i.e. `engines.dsh` = `>=0.3.0-rc.5 <0.5.0-0`. The 0.2 line is no longer supported.
+The DSH support window covers the 0.4 line (`0.4.0-rc.1` and later 0.4 releases) and the newest build of the next line (`0.4.1-alpha.1`), i.e. `engines.dsh` = `>=0.4.0-rc.1 <0.5.0-0`. The floor stays at `0.4.0-rc.1` because `0.4.0-rc.2` just shipped and plugins are still catching up; the 0.3 line is no longer supported.
 
 Install from npm:
 

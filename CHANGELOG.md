@@ -8,11 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- The compat CI target is now DSH `0.4.1-alpha.1` (Cordis 4.3.1-alpha.1). The
-  `rc.1 → 0.4.1-alpha.1` upgrade guide (`new-text-file-permissions`) touches no
-  surface this plugin uses, so the sources and committed artifacts are
-  unchanged; `engines.dsh` stays `>=0.3.0-rc.5 <0.5.0-0`, and the dev pins,
-  lockfile and default check stay on `0.3.0-rc.5`.
+- Supported DSH is now `>=0.4.0-rc.1 <0.5.0-0`: the 0.3 line and its
+  compatibility fallbacks are gone, the model catalog is read only from
+  `remote:models`, and the dev pin, lockfile and default check move to
+  `0.4.0-rc.1`. The floor stays at `0.4.0-rc.1` rather than the
+  just-released `0.4.0-rc.2` so plugins have time to catch up; the compat CI
+  target is `0.4.1-alpha.1` (Cordis 4.3.1-alpha.1). The `0.4.0-rc.2` and
+  `0.4.1-alpha.1` upgrade guides touch no other surface this plugin uses.
+- `pnpm-workspace.yaml` records the `0.4.0-rc.1` pins that pnpm 12's 24-hour
+  release-age gate would otherwise reject.
 
 ## [0.2.1] - 2026-12-28
 

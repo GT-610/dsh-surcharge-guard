@@ -17,9 +17,7 @@ type RecordModule = { appendPluginRecord?: RecordWriter }
 /**
  * The package that exports `appendPluginRecord`.
  *
- * DSH 0.3.0 split the session packages: the writer moved from
- * `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`, which both
- * supported lines (0.3 and 0.4) use.
+ * DSH 0.4 provides the writer from `@deepseek-ai/dsh-session-store`.
  */
 const RECORD_WRITER_PACKAGE = '@deepseek-ai/dsh-session-store'
 
