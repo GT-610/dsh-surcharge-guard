@@ -8,13 +8,11 @@ const install = process.env.DSH_INSTALL_DIR
 const useInstalled = Boolean(install) && (process.versions.electron !== undefined || !install.includes('.asar'))
 
 /**
- * Create one store-owned Session on a supported DSH line.
+ * Create one store-owned Session.
  *
- * 0.3.0 split the store out of `@deepseek-ai/dsh-session` and replaced
- * `SessionStore.create()` with Session-data ownership: data comes from
- * `ctx.sessionData`, is prepared into the store, flushed, entered, and
- * announced. That leaves a published Session, which the transcript-row
- * listener requires.
+ * Session data comes from `ctx.sessionData`, is prepared into the store,
+ * flushed, entered, and announced. That leaves a published Session, which the
+ * transcript-row listener requires.
  *
  * @param load - installation-anchored package loader.
  * @param ctx - the test's Cordis context.
@@ -26,8 +24,8 @@ async function openSession(load, ctx, id) {
   const { default: Persisted } = await load('dsh-session-data-persisted')
   const { SessionProjectionRegistry } = await load('dsh-session-projection')
   await ctx.plugin(Persisted)
-  // 0.3.0's Basic backend registers an answered-route projection at
-  // construction, so the registry that owns projections must be mounted.
+  // The Basic backend registers an answered-route projection at construction,
+  // so the registry that owns projections must be mounted.
   await ctx.plugin(SessionProjectionRegistry)
   const { default: SessionStore } = await load('dsh-session-store')
   const store = new SessionStore(ctx)

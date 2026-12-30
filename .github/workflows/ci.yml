@@ -43,12 +43,11 @@ jobs:
           git diff --exit-code HEAD -- index.js logic.js client.js
 
   # The plugin promises the same source and artifacts on two DSH releases. The
-  # job above builds and tests the 0.3 line from the committed pins; this one
-  # installs the newest 0.4 build (0.4.0-rc.1) and points the installed-host
-  # suite at it, where the model catalog lives on `remote:models` and Basic
-  # compaction looks up the summary output cap through `llm.resolveModelInfo`.
+  # job above builds and tests the 0.4.0 line from the committed pins
+  # (0.4.0-rc.1); this one installs the newest 0.4.1 build (0.4.1-alpha.1) and
+  # points the installed-host suite at it.
   compat:
-    name: DSH 0.4.0 channel
+    name: DSH 0.4.1 channel
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -64,13 +63,13 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Install DSH 0.4.0-rc.1
+      - name: Install DSH 0.4.1-alpha.1
         run: |
-          dir="$RUNNER_TEMP/dsh-0.4.0-rc.1"
-          npm install --prefix "$dir" --ignore-scripts --no-save --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.1
+          dir="$RUNNER_TEMP/dsh-0.4.1-alpha.1"
+          npm install --prefix "$dir" --ignore-scripts --no-save --no-audit --no-fund @deepseek-ai/dsh@0.4.1-alpha.1
           echo "DSH_INSTALL_DIR=$dir/node_modules/@deepseek-ai/dsh" >> "$GITHUB_ENV"
 
       # `check` includes the installed-host suite; with DSH_INSTALL_DIR set it
-      # exercises the real 0.4 packages instead of skipping.
-      - name: Check on DSH 0.4.0-rc.1
+      # exercises the real 0.4.1 packages instead of skipping.
+      - name: Check on DSH 0.4.1-alpha.1
         run: pnpm check

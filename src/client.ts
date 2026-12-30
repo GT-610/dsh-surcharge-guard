@@ -587,18 +587,12 @@ window.__ModuleLoader__.load({
     /**
      * The catalog call this Client runtime exposes, or undefined when none does.
      *
-     * The catalog lives in the `models` Remote namespace. DSH 0.4 renamed the
-     * associated service key to `remote:models`; DSH 0.3 exposes the same
-     * service under `remote.models`. Both answer the same
-     * `{ ok, value: { groups, failures } }`, so try the new key, then the
-     * current-line one.
+     * DSH 0.4 serves the catalog from the `remote:models` associated service
+     * key, answering `{ ok, value: { groups, failures } }`.
      */
     function catalogReader(ctx: ClientContext): (() => Promise<CatalogAnswer>) | undefined {
-      for (const key of ['remote:models', 'remote.models']) {
-        const models = getOptional(ctx, key) as ModelCatalogRemote | undefined
-        if (typeof models?.catalog === 'function') return () => models.catalog()
-      }
-      return undefined
+      const models = getOptional(ctx, 'remote:models') as ModelCatalogRemote | undefined
+      return typeof models?.catalog === 'function' ? () => models.catalog() : undefined
     }
 
     async function loadCatalog(ctx: ClientContext): Promise<CatalogResult> {

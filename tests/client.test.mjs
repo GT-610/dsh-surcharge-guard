@@ -58,7 +58,7 @@ function formStore(value, { writable = true, status = 'ready', refusal = false, 
 }
 
 async function mount(t, { form = formStore(normal), page = false, bare, declared, unavailable = false,
-  modelCatalog = async () => groups, catalogMissing = false, catalogKey = 'remote:models' } = {}) {
+  modelCatalog = async () => groups, catalogMissing = false } = {}) {
   const unserved = { getSnapshot: () => absent, subscribe: () => () => {} }
   let component
   let nodeRenderer
@@ -94,11 +94,9 @@ async function mount(t, { form = formStore(normal), page = false, bare, declared
       },
     },
     get(key) {
-      // DSH 0.4 serves the catalog from the `remote:models` associated service
-      // key; 0.3 uses `remote.models` for the same service. A mount names the
-      // key its Host serves, leaving the other one absent.
-      if (key === 'remote:models' || key === 'remote.models') {
-        return catalogMissing || key !== catalogKey ? undefined : { catalog: modelCatalog }
+      // DSH 0.4 serves the catalog from the `remote:models` associated service key.
+      if (key === 'remote:models') {
+        return catalogMissing ? undefined : { catalog: modelCatalog }
       }
       if (key === 'configForms') {
         return { get(id) {
@@ -464,20 +462,17 @@ test('separates empty catalog from API errors, and does not discard declared mod
   assert.ok(empty.text().includes(en.noModels))
 })
 
-test('reads the catalog from the 0.4 colon key and the 0.3 dotted key', async t => {
+test('reads the catalog from the remote:models associated service key', async t => {
   const target = { provider: 'p', model: 'gpt-6-luna' }
-  for (const catalogKey of ['remote:models', 'remote.models']) {
-    const ui = await mount(t, {
-      catalogKey,
-      form: formStore({ ...normal, rules: [{ ...rule, summaryTarget: target }] }),
-    })
-    assert.equal(ui.text().includes(en.loadFailed), false)
-    assert.equal(ui.button(familyLabel(1)).props.disabled, false)
-    // The reasoning levels travel with the same answer.
-    const effortLabel = `${en.summaryEffort} ${target.provider}/${target.model}`
-    const shown = ui.root.root.findByProps({ 'aria-label': effortLabel }).findAllByType('option')
-    assert.deepEqual(shown.map(node => node.props.value), ['', 'off', 'low', 'high'])
-  }
+  const ui = await mount(t, {
+    form: formStore({ ...normal, rules: [{ ...rule, summaryTarget: target }] }),
+  })
+  assert.equal(ui.text().includes(en.loadFailed), false)
+  assert.equal(ui.button(familyLabel(1)).props.disabled, false)
+  // The reasoning levels travel with the same answer.
+  const effortLabel = `${en.summaryEffort} ${target.provider}/${target.model}`
+  const shown = ui.root.root.findByProps({ 'aria-label': effortLabel }).findAllByType('option')
+  assert.deepEqual(shown.map(node => node.props.value), ['', 'off', 'low', 'high'])
 })
 
 test('merges live and late-loaded declarations without duplicate rules or false dormant labels', async t => {
